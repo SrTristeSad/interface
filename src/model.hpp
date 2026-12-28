@@ -79,8 +79,10 @@ struct Document {
         throw std::out_of_range("layer");
     }
     int add(int kind=RasterLayer) {
-        restore(); active=next++;
-        layers.push_back({active,L"Camada "+std::to_wstring(active)});layers.back().kind=kind;return active;
+        restore();
+        auto selected=std::find_if(layers.begin(),layers.end(),[this](const Layer& layer){return layer.id==active;});
+        active=next++;Layer layer{active,L"Camada "+std::to_wstring(active)};layer.kind=kind;
+        layers.insert(selected==layers.end()?layers.end():selected+1,std::move(layer));return active;
     }
     void erase() {
         restore(); if(layers.size()<=1) return;

@@ -32,6 +32,12 @@ jobs:
           $env:QT_QPA_PLATFORM = 'offscreen'
           $p = Start-Process -FilePath "build/Release/PaintInterface.exe" -ArgumentList "--interaction-smoke" -PassThru -Wait
           if ($p.ExitCode -ne 0) { if (Test-Path smoke-failure.txt) { Get-Content smoke-failure.txt }; exit $p.ExitCode }
+      - name: Behavior smoke test
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $p = Start-Process -FilePath "build/Release/PaintInterface.exe" -ArgumentList "--behavior-smoke" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { if (Test-Path smoke-failure.txt) { Get-Content smoke-failure.txt }; exit $p.ExitCode }
       - name: GUI smoke test
         shell: pwsh
         run: |

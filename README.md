@@ -87,3 +87,6 @@ Redimensionamento que altera as dimensões é bloqueado no projeto de animação
   Os botões +/− de ajuste repetem enquanto pressionados. Zoom e rotação mantêm o ponto do cursor fixo.
 - As disposições e o tema anteriores permanecem; `--interaction-smoke` verifica os fluxos com eventos reais
   de widgets (além dos testes de modelo, animação e interface já existentes).
+
+### Auditoria de comportamento
+[Fluxos corrigidos, cobertura e limitações](AUDITORIA-COMPORTAMENTO.md).

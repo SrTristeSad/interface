@@ -34,3 +34,6 @@ Não há afirmação de paridade completa; esta revisão completa vários painé
 - Proteção contra atalhos do editor em campos de texto, clique externo sem aplicar um valor incompleto; retorno ao instrumento anterior após filtros.
 - Intensidade e espessura com passos pequenos e repetição; zoom ancorado no cursor.
 - A referência de comportamento é o manual público do ibisPaint: [seleção e propriedades](https://ibispaint.com/lecture/index.jsp?no=4), [entrada numérica](https://ibispaint.com/newFeature.jsp). Não altera a identidade visual nem implementa o motor raster.
+
+## Auditoria de comportamento
+Veja [AUDITORIA-COMPORTAMENTO.md](AUDITORIA-COMPORTAMENTO.md) para as correções de interação, os testes e as pendências de integração.

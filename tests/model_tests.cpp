@@ -20,6 +20,8 @@ int main(){
     CHECK(d.moveLayer(copy,x)&&d.layers.front().id==copy&&d.layers.back().id==x);
     CHECK(!d.moveLayer(copy,9999));
     auto vector=d.add(paint::VectorLayer);CHECK(d.get(vector).kind==paint::VectorLayer);CHECK(d.get(d.duplicate()).kind==paint::VectorLayer);
+    paint::Document stack;const auto bottom=stack.add(),top=stack.add();stack.active=bottom;
+    const auto inserted=stack.add();CHECK(stack.layers[0].id==bottom&&stack.layers[1].id==inserted&&stack.layers[2].id==top&&stack.active==inserted);
     CHECK(paint::pixels(1754,300,150)==3508);
     paint::Timeline<int> timeline;CHECK(timeline.insert(10));CHECK(timeline.insert(20));timeline.setDuration(1,3);timeline.setFps(10);
     CHECK(timeline.frames.size()==2&&timeline.seconds()==0.4);CHECK(timeline.duplicate()&&timeline.frames[2].duration==3);
