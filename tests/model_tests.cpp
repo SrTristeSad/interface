@@ -12,6 +12,9 @@ int main(){
     d.toggleSolo(y); CHECK(!d.get(x).visible&&d.get(y).visible);
     d.restore(); CHECK(!d.get(x).visible&&d.get(y).visible);
     d.erase(); CHECK(d.layers.size()==1&&d.active==x); d.erase(); CHECK(d.layers.size()==1);
+    int copy=d.duplicate(); CHECK(d.layers.size()==2&&d.active==copy&&d.get(copy).name!=d.get(x).name);
+    CHECK(d.moveLayer(copy,x)&&d.layers.front().id==copy&&d.layers.back().id==x);
+    CHECK(!d.moveLayer(copy,9999));
     CHECK(paint::pixels(1754,300,150)==3508);
     std::cout<<"Model OK\n";
 }

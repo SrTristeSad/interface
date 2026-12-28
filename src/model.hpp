@@ -67,6 +67,22 @@ struct Document {
         auto idx=std::distance(layers.begin(),it); layers.erase(it);
         active=layers[std::min<size_t>(idx,layers.size()-1)].id;
     }
+    int duplicate() {
+        restore();
+        auto it=std::find_if(layers.begin(),layers.end(),[&](const auto& l){return l.id==active;});
+        if(it==layers.end())throw std::out_of_range("layer");
+        Layer copy=*it; copy.id=next++; copy.name=copy.name.substr(0,72)+L" cópia";
+        active=copy.id; layers.insert(it+1,std::move(copy)); return active;
+    }
+    bool moveLayer(int id,int target) {
+        restore();
+        auto from=std::find_if(layers.begin(),layers.end(),[&](const auto& l){return l.id==id;});
+        auto to=std::find_if(layers.begin(),layers.end(),[&](const auto& l){return l.id==target;});
+        if(from==layers.end()||to==layers.end()||from==to)return false;
+        if(from<to) std::rotate(from,from+1,to+1);
+        else std::rotate(to,from,from+1);
+        active=id;return true;
+    }
     void toggle(int id) { restore(); auto& l=get(id); l.visible=!l.visible; }
     void toggleSolo(int id) {
         get(id); if(solo==id){restore();return;}
@@ -82,3 +98,4 @@ inline const std::vector<Preset> presets={
  {L"A4",1754,1240,150},{L"A5",1240,874,150},{L"B4",2085,1476,150},{L"B5",1476,1039,150}};
 inline int pixels(int n,int dpi,int base){return std::clamp(int(std::lround(double(n)*dpi/base)),1,16384);}
 }
+

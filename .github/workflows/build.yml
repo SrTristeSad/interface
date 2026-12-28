@@ -26,6 +26,16 @@ jobs:
           $env:QT_QPA_PLATFORM = 'offscreen'
           $p = Start-Process -FilePath "build/Release/PaintInterface.exe" -ArgumentList "--smoke" -PassThru -Wait
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Capture editor and layers
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $p = Start-Process -FilePath "build/Release/PaintInterface.exe" -ArgumentList "--capture", "screenshots" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Interface-Screenshots
+          path: screenshots/*.png
       - name: Package portable app
         shell: pwsh
         run: |
@@ -38,3 +48,12 @@ jobs:
         with:
           name: PaintInterface-Windows-x64
           path: PaintInterface-Windows-x64.zip
+
+      - name: Capture preview for review
+        shell: pwsh
+        run: |
+          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "screenshots/Editor-Camadas.png")))
+          for ($i = 0; $i -lt $b64.Length; $i += 1000) {
+            $len = [Math]::Min(1000, $b64.Length - $i)
+            Write-Output ("CAPTURE:" + $b64.Substring($i, $len))
+          }
