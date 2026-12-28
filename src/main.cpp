@@ -10,6 +10,7 @@
 #include <QPainterPath>
 #include <QShortcut>
 #include <QElapsedTimer>
+#include <QResizeEvent>
 
 namespace {
 const QColor ink("#172336"), accent("#ff806c"), paper("#f7f8fa");
@@ -50,7 +51,38 @@ const ToolDef tools[]={
  {"Transformar","move"},{"Varinha mágica","wand-sparkles"},{"Laço","lasso"},{"Filtro","sliders-horizontal"},
  {"Pincel","paintbrush"},{"Borracha","eraser"},{"Borrar","hand"},{"Desfoque","droplets"},
  {"Caneta especial","pen-tool"},{"Lata de tinta","paint-bucket"},{"Vetor","spline"},{"Texto","type"},
- {"Divisor de quadros","panels-top-left"},{"Conta-gotas","pipette"},{"Tela","maximize"}};
+ {"Divisor de quadros","panels-top-left"},{"Conta-gotas","pipette"},{"Tela","image"}};
+const char* railLabels[]={"Mover","Varinha","Laço","Filtro","Pincel","Borracha","Borrar",
+    "Desfoque","Caneta especial","Balde","Vetor","Texto","Quadros","Conta-gotas","Tela"};
+static_assert(sizeof(railLabels)/sizeof(railLabels[0])==sizeof(tools)/sizeof(tools[0]),"Tool labels must match the rail");
+
+class RailButton final : public QToolButton {
+    QString caption;
+public:
+    RailButton(int index):caption(QString::fromUtf8(railLabels[index])){
+        setIcon(::icon(tools[index].glyph));setCheckable(true);
+        setAccessibleName(QString::fromUtf8(tools[index].name));setToolTip(accessibleName());
+        setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::StrongFocus);
+        setFixedSize(36,29);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::TextAntialiasing);
+        p.setPen(Qt::NoPen);
+        if(isChecked()||isDown()) {p.setBrush(QColor("#53677d"));p.drawRoundedRect(rect().adjusted(0,0,-1,-1),4,4);}
+        else if(underMouse()){p.setBrush(QColor(255,255,255,25));p.drawRoundedRect(rect().adjusted(0,0,-1,-1),4,4);}
+        const auto glyph=icon().pixmap(19,19);
+        p.drawPixmap(QRect(8,1,20,20),glyph);
+        QFont f=font();f.setPixelSize(7);p.setFont(f);p.setPen(Qt::white);
+        // Fit long captions inside the fixed width; never wrap or widen the rail.
+        const QFontMetricsF fm(f);
+        const qreal advance=fm.horizontalAdvance(caption);
+        const qreal factor=std::min<qreal>(1.0,34.0/std::max<qreal>(1.0,advance));
+        p.save();p.translate(width()/2.0,26.0);p.scale(factor,1.0);
+        p.drawText(QPointF(-advance/2.0,0),caption);p.restore();
+        if(hasFocus()){QPen outline(QColor("#a8c1dc"),1,Qt::DotLine);p.setPen(outline);p.setBrush(Qt::NoBrush);p.drawRoundedRect(rect().adjusted(1,1,-2,-2),4,4);}
+    }
+};
 }
 
 class Canvas : public QWidget {
@@ -59,9 +91,10 @@ public:
     double zoom=1, angle=0; QPointF pan;
     bool grid=false,manga=false,invert=false,smooth=true; int interval=64,major=256,offsetX=0,offsetY=0;
     QColor gridColor="#8095ab",majorColor="#b8c7d6";
-    std::function<void()> changed;
+    std::function<void()> changed, resized;
     Canvas(){setMinimumSize(240,200);setFocusPolicy(Qt::StrongFocus);setMouseTracking(true);}
     void reset(){zoom=1;angle=0;pan={};update();if(changed)changed();}
+    void resizeEvent(QResizeEvent* e) override {QWidget::resizeEvent(e);if(resized)resized();}
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         p.fillRect(rect(),QColor("#dce2ea"));
@@ -290,9 +323,13 @@ class MainWindow : public QMainWindow {
         if(i==4||i==5){lastQuickTool=i;updateQuickToggle();}
         if(auto* b=toolGroup->button(i))b->setChecked(true);
     }
+    void placeRail(){
+        const int x=toolPosition==1?std::max(6,canvas->width()-rail->width()-6):6;
+        const int y=std::max(4,(canvas->height()-rail->height())/2);
+        rail->move(x,y);rail->raise();
+    }
     void updateRail(){
-        middleLayout->removeWidget(rail);rail->setVisible(!barsHidden&&toolPosition!=2);
-        if(toolPosition==1)middleLayout->addWidget(rail);else middleLayout->insertWidget(0,rail);
+        rail->setVisible(!barsHidden&&toolPosition!=2);placeRail();
         for(int i=0;i<15;++i)if(auto* b=toolGroup->button(i))b->setToolTip(showTips?QString::fromUtf8(tools[i].name):"");
     }
     void buildEditor(){
@@ -304,10 +341,15 @@ class MainWindow : public QMainWindow {
         addQuick("Formas","shapes",[this]{auxPanel("Formas",{"Linha","Retângulo","Elipse"});});addQuick("Régua","ruler",[this]{auxPanel("Régua",{"Reta","Simetria","Perspectiva"});});
         addQuick("Materiais","images",[this]{notice("Materiais requerem um motor de imagens.");});addQuick("Preferências","settings-2",[this]{settingsPanel();});l->addWidget(header);
         connectButton(back,[this]{openGallery();});
-        editorMiddle=block();middleLayout=row(editorMiddle,0,0);rail=block("rail");rail->setFixedWidth(52);railLayout=col(rail,5,2);toolGroup=new QButtonGroup(this);toolGroup->setExclusive(true);
-        for(int i=0;i<15;++i){auto* b=tool(QString::fromUtf8(tools[i].name),tools[i].glyph);b->setCheckable(true);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);railLayout->addWidget(b,1);toolGroup->addButton(b,i);}
+        editorMiddle=block();middleLayout=row(editorMiddle,0,0);
+        canvas=new Canvas;middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);
+        // Float above the viewport, not in a full-height column that displaces the canvas.
+        rail=block("rail");rail->setParent(canvas);rail->setAttribute(Qt::WA_StyledBackground,true);
+        rail->setFixedSize(42,443);railLayout=col(rail,3,0);
+        toolGroup=new QButtonGroup(this);toolGroup->setExclusive(true);
+        for(int i=0;i<15;++i){auto* b=new RailButton(i);railLayout->addWidget(b,0,Qt::AlignHCenter);toolGroup->addButton(b,i);}
         connect(toolGroup,&QButtonGroup::idClicked,this,[this](int i){selectTool(i);if(i==11)auxPanel("Texto",{"Negrito","Itálico","Contorno"});});
-        canvas=new Canvas;middleLayout->addWidget(rail);middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);
+        canvas->resized=[this]{placeRail();};placeRail();
         sizeControls=block("sizeControls");auto* cl=row(sizeControls,6,24);
         sizeControls->setFixedHeight(48);cl->addStretch();
         auto makeStep=[&](QString title,QString glyph,std::function<void()> fn){
@@ -471,6 +513,14 @@ public:
         if(activePanel!="Nova tela"||!dock->isVisible())return false;
         int id=gallery.add(L"Teste",false,1000,800);openDocument(id);QApplication::processEvents();
         if(pages->currentWidget()!=editor||document.layers.size()!=1)return false;
+        // Check the actual floating rail's geometry and its existing position setting.
+        int previousPosition=toolPosition;toolPosition=0;updateRail();QApplication::processEvents();
+        if(rail->parentWidget()!=canvas||rail->width()!=42||rail->height()!=443||!rail->isVisible()||
+            rail->x()!=6||std::abs(rail->geometry().center().y()-canvas->rect().center().y())>2||
+            toolGroup->buttons().size()!=15)return false;
+        toolPosition=1;updateRail();if(rail->geometry().right()!=canvas->width()-7)return false;
+        toolPosition=2;updateRail();if(rail->isVisible())return false;
+        toolPosition=previousPosition;updateRail();
         quickToggle->click();if(activeTool!=5)return false;
         quickToggle->click();if(activeTool!=4)return false;
         hideDock->click();QApplication::processEvents();
@@ -491,7 +541,9 @@ int main(int argc,char** argv){
       #home { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #314764,stop:1 #131c2d); }
       #brand { font-size:54px; font-weight:700; background:transparent; }
       #homeSubtitle { color:#b2c0d3; font-size:15px; background:transparent; }
-      #chrome, #rail { background:#172335; }
+      #chrome { background:#172335; }
+      #rail { background:rgba(16,24,39,209); border:0; border-radius:8px; }
+      #rail QToolButton { background:transparent; border:0; padding:0; }
       #editor, #sizeControls { background:#dce2ea; }
       #bottomDock { background:rgba(16,24,39,224); }
       #dockCell, #bottomDock QToolButton, #sizeControls QToolButton { background:transparent; border:0; }
@@ -547,4 +599,5 @@ int main(int argc,char** argv){
     if(app.arguments().contains("--smoke")){QApplication::processEvents();return window.smoke()?0:1;}
     return app.exec();
 }
+
 
