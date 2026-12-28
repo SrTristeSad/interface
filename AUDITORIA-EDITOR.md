@@ -38,3 +38,6 @@
 - [Painel de camadas](https://ibispaint.com/lecture/index.jsp?no=156)
 
 Os painéis são originais, flutuantes, mantêm a área de desenho e podem ser fechados clicando no canvas. Ajustes desta revisão ficam em memória; não são operações de pintura.
+
+### Revisão visual
+Os seis painéis de efeitos, régua, quadros, tela, estabilizador e formas foram redesenhados com seletores ilustrados, controles contextuais e amostras esquemáticas originais. A amostra de filtro é demonstrativa, não uma prévia de edição do documento; a prévia de quadros é um diagrama de configuração. Barras, canvas e painel de camadas preservados.
