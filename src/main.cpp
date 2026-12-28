@@ -409,8 +409,8 @@ class MainWindow : public QMainWindow {
         auto* subtitle=label("Seu estúdio de desenho","homeSubtitle");subtitle->setAlignment(Qt::AlignCenter);l->addWidget(subtitle);
         auto* actions=row(nullptr,0,16);actions->addStretch();
         auto* g=button("A minha galeria","images",true);g->setFixedSize(242,84);g->setIconSize({30,30});actions->addWidget(g);
-        auto* n=button("Nova tela","plus");n->setFixedSize(242,84);n->setIconSize({30,30});actions->addWidget(n);actions->addStretch();l->addSpacing(28);l->addLayout(actions);
-        connectButton(g,[this]{openGallery();});connectButton(n,[this]{openGallery();newCanvas();});
+        actions->addStretch();l->addSpacing(28);l->addLayout(actions);
+        connectButton(g,[this]{openGallery();});
         l->addStretch(3);auto* foot=label("Protótipo de interface • sem motor de pintura","homeSubtitle");foot->setAlignment(Qt::AlignCenter);l->addWidget(foot);
     }
     void buildGallery(){
