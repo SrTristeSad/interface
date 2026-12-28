@@ -12,6 +12,8 @@
 #include <QElapsedTimer>
 #include <QResizeEvent>
 #include <QFontDatabase>
+#include <QImageReader>
+#include <QPointer>
 
 namespace {
 const QColor ink("#172336"), accent("#ff806c"), paper("#f7f8fa");
@@ -89,6 +91,7 @@ protected:
 
 QIcon panelIcon(const QString& name){
     static const QMap<QString,QString> shapes={
+       {"folder","<path d='M3 6h6l2 2h10v12H3z'/>"},
        {"special-layer","<rect x='7' y='7' width='14' height='14' rx='2'/><path d='M17 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M14 10v8m-4-4h8'/>"},
        {"copy","<rect x='8' y='8' width='12' height='12' rx='2'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/>"},
        {"camera","<path d='M4 7h4l2-3h4l2 3h4v13H4z'/><circle cx='12' cy='13' r='3.3'/>"},
@@ -202,6 +205,7 @@ protected:
 class Canvas : public QWidget {
 public:
     paint::Document* doc=nullptr;
+    QImage sourceImage; // Session-only imported image, not a painting engine.
     double zoom=1, angle=0; QPointF pan;
     bool grid=false,manga=false,invert=false,smooth=true; int interval=64,major=256,offsetX=0,offsetY=0;
     QColor gridColor="#8095ab",majorColor="#b8c7d6";
@@ -231,6 +235,7 @@ public:
             QBrush brush(tile);QTransform tx;tx.scale(step/12.0,step/12.0);brush.setTransform(tx);
             p.fillRect(r,brush);
         }
+        if(!sourceImage.isNull())p.drawImage(r,sourceImage);
         if(grid){
             auto drawGrid=[&](int n,QColor color){
                 if(n*scale<6)return;QPen pen(color);pen.setCosmetic(true);p.setPen(pen);
@@ -261,6 +266,8 @@ public:
 
 class MainWindow : public QMainWindow {
     paint::Gallery gallery; paint::Document document;
+    QMap<int,QImage> importedImages;
+    QPointer<QDialog> creationDialog;
     QStackedWidget* pages=nullptr; QWidget *home=nullptr,*galleryPage=nullptr,*editor=nullptr;
     QListWidget* artworks=nullptr; QLabel *galleryTitle=nullptr,*empty=nullptr;
     QStackedWidget* galleryBody=nullptr;
@@ -308,8 +315,23 @@ class MainWindow : public QMainWindow {
     void showPage(QWidget* p){closePanel();referenceDock->hide();pages->setCurrentWidget(p);}
     void openGallery(){showPage(galleryPage);refreshGallery();}
     void menuAt(QAbstractButton* b,QMenu& m){m.exec(b->mapToGlobal(QPoint(0,b->height())));}
-    void newMenu(QAbstractButton* b){
-        QMenu m; m.addAction("Nova tela",this,[this]{newCanvas();});m.addAction("Nova pasta",this,[this]{newFolder();});menuAt(b,m);
+    bool importImageFile(const QString& path){
+        QImageReader reader(path);reader.setAutoTransform(true);
+        const QSize size=reader.size();
+        if(!size.isValid()||size.width()>16384||size.height()>16384||
+           qint64(size.width())*size.height()>64000000)return false;
+        QImage image=reader.read();
+        if(image.isNull()||image.width()>16384||image.height()>16384)return false;
+        QString name=QFileInfo(path).completeBaseName().trimmed().left(100);
+        if(name.isEmpty())name="Sem título";
+        const int id=gallery.add(name.toStdWString(),false,image.width(),image.height());
+        importedImages.insert(id,image);refreshGallery();return true;
+    }
+    void importImage(){
+        const QString path=QFileDialog::getOpenFileName(this,"Importar arquivo",{},
+            "Imagens (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.gif);;Todos os arquivos (*)");
+        if(!path.isEmpty()&&!importImageFile(path))
+            QMessageBox::warning(this,"Importar arquivo","Não foi possível abrir esta imagem ou ela excede o limite de tamanho.");
     }
     void newFolder(){
         bool ok;QString s=QInputDialog::getText(this,"Nova pasta","Nome",QLineEdit::Normal,"Nova pasta",&ok);
@@ -325,6 +347,7 @@ class MainWindow : public QMainWindow {
             const double scale=std::min(140.0/item.width,140.0/item.height);
             const QRectF r((148-item.width*scale)/2,(148-item.height*scale)/2,item.width*scale,item.height*scale);
             p.setPen(QPen(QColor("#c4ced9"),1));p.setBrush(Qt::white);p.drawRect(r);
+            const auto image=importedImages.value(item.id);if(!image.isNull())p.drawImage(r,image);
         }
         return QIcon(pm);
     }
@@ -395,7 +418,10 @@ class MainWindow : public QMainWindow {
         auto* header=block("chrome");auto* h=row(header,7);
         auto* back=tool("Voltar","chevron-left");h->addWidget(back);
         galleryTitle=label("A minha galeria","heading");h->addWidget(galleryTitle);h->addStretch();
-        auto* add=button("Criar","plus",true);h->addWidget(add);l->addWidget(header);
+        auto* add=button("Novo","plus",true);add->setObjectName("galleryNew");
+        auto* folder=button("Pasta");folder->setObjectName("galleryFolder");folder->setIcon(panelIcon("folder"));
+        auto* importing=button("Importar","images");importing->setObjectName("galleryImport");
+        h->addWidget(add);h->addWidget(folder);h->addWidget(importing);l->addWidget(header);
         galleryBody=new QStackedWidget;artworks=new QListWidget;artworks->setObjectName("artworks");
         artworks->setViewMode(QListView::IconMode);artworks->setResizeMode(QListView::Adjust);
         artworks->setMovement(QListView::Static);artworks->setWrapping(true);artworks->setWordWrap(false);
@@ -406,7 +432,7 @@ class MainWindow : public QMainWindow {
         galleryBody->addWidget(artworks);
         auto* emptyPage=block("emptyPage");auto* e=col(emptyPage);e->addStretch();auto* em=label("Nenhuma obra nesta pasta","emptyTitle");em->setAlignment(Qt::AlignCenter);e->addWidget(em);empty=label("Crie uma tela para começar.","lightMuted");empty->setAlignment(Qt::AlignCenter);e->addWidget(empty);auto* ec=button("Nova tela","plus",true);ec->setFixedWidth(200);e->addWidget(ec,0,Qt::AlignHCenter);e->addStretch();galleryBody->addWidget(emptyPage);l->addWidget(galleryBody,1);
         connectButton(back,[this]{closePanel();setGallerySelection(false);if(!gallery.back())showPage(home);refreshGallery();});
-        connectButton(add,[this,add]{newMenu(add);});connectButton(ec,[this]{newCanvas();});
+        connectButton(add,[this]{newCanvas();});connectButton(folder,[this]{newFolder();});connectButton(importing,[this]{importImage();});connectButton(ec,[this]{newCanvas();});
         connect(artworks,&QListWidget::customContextMenuRequested,this,[this](const QPoint& p){galleryContextMenu(p);});
         connect(artworks,&QListWidget::itemSelectionChanged,this,[this]{if(!selecting)return;gallery.selected.clear();for(auto* i:artworks->selectedItems())gallery.selected.insert(i->data(Qt::UserRole).toInt());});
         connect(artworks,&QListWidget::itemClicked,this,[this](QListWidgetItem* i){if(selecting)return;int id=i->data(Qt::UserRole).toInt();if(gallery.get(id).folder){gallery.enter(id);refreshGallery();}else openDocument(id);});
@@ -435,23 +461,46 @@ class MainWindow : public QMainWindow {
         dock->setWidget(content);addDockWidget(area,dock);dock->setFloating(false);dock->show();resizeDocks({dock},{width},Qt::Horizontal);
     }
     void newCanvas(){
-        if(panelToggle("Nova tela"))return;
-        auto* w=block("panel");auto* l=col(w,16,10);l->addWidget(label("Dimensões da tela","heading"));
-        auto* form=new QFormLayout;auto* wi=new QSpinBox;auto* he=new QSpinBox;
-        for(auto* s:{wi,he}){s->setRange(1,16384);s->setValue(1000);s->setSuffix(" px");}
-        form->addRow("Largura",wi);form->addRow("Altura",he);auto* dpi=new QComboBox;dpi->addItems({"150 DPI","300 DPI","600 DPI"});dpi->setEnabled(false);form->addRow("Resolução",dpi);l->addLayout(form);
-        l->addWidget(label("Modelos","section"));auto* list=new QListWidget;
-        for(auto& p:paint::presets)list->addItem(QString::fromWCharArray(p.name)+"  ·  "+dimensions(p.w,p.h));
-        l->addWidget(list,1);
-        connect(list,&QListWidget::currentRowChanged,w,[=](int i){if(i<0)return;auto& p=paint::presets.at(i);QSignalBlocker block(dpi);dpi->setEnabled(p.dpi!=0);dpi->setCurrentIndex(p.dpi==300?1:0);wi->setValue(p.w);he->setValue(p.h);});
-        connect(dpi,&QComboBox::currentIndexChanged,w,[=](int i){int index=list->currentRow();if(index<0)return;auto& p=paint::presets.at(index);if(p.dpi){int d=150*(1<<i);wi->setValue(paint::pixels(p.w,d,p.dpi));he->setValue(paint::pixels(p.h,d,p.dpi));}});
-        auto* buttons=row();auto* cancel=button("Cancelar");auto* create=button("Criar tela","check",true);buttons->addWidget(cancel);buttons->addWidget(create,1);l->addLayout(buttons);
-        connectButton(cancel,[this]{closePanel();});connectButton(create,[=]{int id=gallery.add(L"Sem título",false,wi->value(),he->value());openDocument(id);});
-        showPanel("Nova tela",w,440);
+        if(creationDialog){creationDialog->raise();creationDialog->activateWindow();return;}
+        closePanel();
+        auto* dialog=new QDialog(this,Qt::Dialog|Qt::FramelessWindowHint);
+        creationDialog=dialog;dialog->setObjectName("newCanvasDialog");
+        dialog->setWindowTitle("Nova tela");dialog->setWindowModality(Qt::WindowModal);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* shade=new QWidget(galleryPage);shade->setObjectName("galleryModalShade");
+        shade->setAttribute(Qt::WA_StyledBackground);shade->setGeometry(galleryPage->rect());shade->show();shade->raise();
+        connect(dialog,&QDialog::finished,shade,&QWidget::deleteLater);
+        auto* root=col(dialog,16,12);
+        auto* header=row();header->addWidget(label("Nova tela","heading"));header->addStretch();
+        auto* close=new QToolButton;close->setText("×");close->setToolTip("Fechar");close->setAccessibleName("Fechar");close->setFixedSize(28,28);header->addWidget(close);
+        connect(close,&QToolButton::clicked,dialog,&QDialog::reject);root->addLayout(header);root->addWidget(divider());
+        auto* body=row(nullptr,0,16);auto* left=col(nullptr,0,6);auto* right=col(nullptr,0,6);
+        auto* wi=new QSpinBox;wi->setObjectName("newCanvasWidth");auto* he=new QSpinBox;he->setObjectName("newCanvasHeight");
+        for(auto* spin:{wi,he}){spin->setRange(1,16384);spin->setValue(1000);spin->setSuffix(" px");}
+        left->addWidget(label("Largura"));left->addWidget(wi);
+        left->addWidget(label("Altura"));left->addWidget(he);
+        auto* preview=label("");preview->setObjectName("newCanvasPreview");preview->setAlignment(Qt::AlignCenter);
+        preview->setFixedHeight(118);left->addWidget(preview);left->addStretch();
+        auto updatePreview=[=]{QPixmap pm(190,112);pm.fill(Qt::transparent);QPainter p(&pm);
+            const double scale=std::min(176.0/wi->value(),100.0/he->value());
+            QRectF r((190-wi->value()*scale)/2,(112-he->value()*scale)/2,wi->value()*scale,he->value()*scale);
+            p.setPen(QColor("#9cabbc"));p.setBrush(Qt::white);p.drawRect(r);p.end();preview->setPixmap(pm);};
+        connect(wi,&QSpinBox::valueChanged,dialog,updatePreview);connect(he,&QSpinBox::valueChanged,dialog,updatePreview);updatePreview();
+        right->addWidget(label("Modelos de tela"));auto* list=new QListWidget;list->setObjectName("newCanvasPresets");list->setMinimumHeight(222);
+        auto addPreset=[&](QString name,int width,int height){auto* item=new QListWidgetItem(name+"  ·  "+dimensions(width,height),list);item->setData(Qt::UserRole,QSize(width,height));};
+        for(const auto& p:paint::presets)addPreset(QString::fromWCharArray(p.name),p.w,p.h);
+        addPreset("Full HD",1920,1080);addPreset("Vertical 9:16",1080,1920);
+        connect(list,&QListWidget::currentItemChanged,dialog,[=](QListWidgetItem* item){if(!item)return;const auto size=item->data(Qt::UserRole).toSize();wi->setValue(size.width());he->setValue(size.height());});
+        right->addWidget(list,1);body->addLayout(left,2);body->addLayout(right,3);root->addLayout(body,1);
+        auto* buttons=row();buttons->addStretch();auto* cancel=button("Cancelar");auto* create=button("Criar","check",true);
+        create->setObjectName("newCanvasCreate");buttons->addWidget(cancel);buttons->addWidget(create);root->addLayout(buttons);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(create,&QPushButton::clicked,dialog,[=]{const int id=gallery.add(L"Sem título",false,wi->value(),he->value());dialog->accept();openDocument(id);});
+        dialog->resize(600,358);dialog->move(mapToGlobal(rect().center())-dialog->rect().center());dialog->open();
     }
     void openDocument(int id){
         auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
-        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->reset();canvas->grid=false;canvas->manga=false;
+        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->sourceImage=importedImages.value(id);canvas->reset();canvas->grid=false;canvas->manga=false;
         updateLayers();canvas->setFocus();
     }
     void updateQuickToggle(){
@@ -1105,6 +1154,8 @@ public:
     bool capture(const QString& path){
         resize(1280,820);toolPosition=0;updateRail();
         QDir().mkpath(path);
+        showPage(home);QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Inicio.png")))return false;
         openGallery();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Galeria-Vazia.png")))return false;
         const int pasta=gallery.add(L"Ilustrações",true);
@@ -1115,6 +1166,9 @@ public:
         gallery.enter(pasta);gallery.add(L"Rascunho",false,1000,1400);gallery.back();
         refreshGallery();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Galeria.png")))return false;
+        newCanvas();QApplication::processEvents();
+        if(!creationDialog||!creationDialog->grab().save(QDir(path).filePath("Nova-Tela.png")))return false;
+        creationDialog->reject();QApplication::processEvents();
         gallery.enter(pasta);refreshGallery();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Galeria-Pasta.png")))return false;
         gallery.back();openDocument(id);
@@ -1151,8 +1205,24 @@ public:
         setGallerySelection(false);gallery.enter(testFolder);refreshGallery();
         if(artworks->count()!=1||artworks->item(0)->text()!="Obra de teste")return false;
         gallery.back();refreshGallery();
-        newCanvas();QApplication::processEvents();
-        if(activePanel!="Nova tela"||!dock->isVisible())return false;
+        if(!galleryPage->findChild<QPushButton*>("galleryNew")||!galleryPage->findChild<QPushButton*>("galleryFolder")||
+           !galleryPage->findChild<QPushButton*>("galleryImport"))return false;
+        QTemporaryDir tmp;QImage sample(32,24,QImage::Format_ARGB32);sample.fill(Qt::blue);
+        const QString imagePath=tmp.filePath("Importado.png");
+        if(!sample.save(imagePath)||!importImageFile(imagePath)||importedImages.size()!=1)return false;
+        const int importedId=importedImages.firstKey();openDocument(importedId);
+        if(canvas->sourceImage.size()!=QSize(32,24))return false;
+        openGallery();newCanvas();QApplication::processEvents();
+        if(!creationDialog||!creationDialog->isVisible()||dock->isVisible())return false;
+        auto* presets=creationDialog->findChild<QListWidget*>("newCanvasPresets");
+        auto* width=creationDialog->findChild<QSpinBox*>("newCanvasWidth");
+        auto* height=creationDialog->findChild<QSpinBox*>("newCanvasHeight");
+        if(!presets||!width||!height)return false;
+        presets->setCurrentRow(1);
+        if(width->value()!=1280||height->value()!=1280)return false;
+        auto* create=creationDialog->findChild<QPushButton*>("newCanvasCreate");
+        if(!create)return false;create->click();QApplication::processEvents();
+        if(pages->currentWidget()!=editor||document.width!=1280||!canvas->sourceImage.isNull())return false;
         int id=gallery.add(L"Teste",false,1000,800);openDocument(id);QApplication::processEvents();
         if(pages->currentWidget()!=editor||document.layers.size()!=1)return false;
         // Check the actual floating rail's geometry and its existing position setting.
@@ -1238,6 +1308,13 @@ int main(int argc,char** argv){
       #section { font-weight:600; color:#ffb3a3; background:transparent; }
       #muted { color:#a9b8cb; background:transparent; }
       #gallery, #emptyPage, #artworks { background:#f3f5f8; color:#172336; }
+      #galleryModalShade { background:rgba(0,0,0,75); }
+      #newCanvasDialog { background:#343e4c; border:1px solid #526071; border-radius:9px; }
+      #newCanvasDialog QLabel { background:transparent; }
+      #newCanvasDialog #newCanvasPresets { background:#192331; border:0; }
+      #newCanvasDialog #newCanvasPresets::item { padding:5px; color:#edf2f7; border:0; }
+      #newCanvasDialog #newCanvasPresets::item:selected { background:#506780; border:0; }
+      #newCanvasDialog QToolButton { font-size:22px; }
       #lightMuted { color:#485b72; background:transparent; }
       #emptyTitle { color:#172336; font-size:23px; font-weight:600; background:transparent; }
       #artworks { border:0; border-radius:0; padding:12px; outline:none; }
