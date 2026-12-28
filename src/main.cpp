@@ -262,8 +262,7 @@ public:
 class MainWindow : public QMainWindow {
     paint::Gallery gallery; paint::Document document;
     QStackedWidget* pages=nullptr; QWidget *home=nullptr,*galleryPage=nullptr,*editor=nullptr;
-    QListWidget* artworks=nullptr; QLabel *galleryTitle=nullptr,*galleryCount=nullptr,*empty=nullptr,*selectionCount=nullptr;
-    QPushButton *selectBtn=nullptr,*moveBtn=nullptr,*renameBtn=nullptr;
+    QListWidget* artworks=nullptr; QLabel *galleryTitle=nullptr,*empty=nullptr;
     QStackedWidget* galleryBody=nullptr;
     bool selecting=false; int currentArtwork=0;
     QDockWidget *dock=nullptr,*referenceDock=nullptr; QString activePanel;
@@ -317,36 +316,69 @@ class MainWindow : public QMainWindow {
         if(!ok)return;try{gallery.add(s.trimmed().toStdWString(),true);refreshGallery();}catch(...){notice("Nome inválido.");}
     }
     QIcon thumbnail(const paint::Item& item) {
-        QPixmap pm(176,132);pm.fill(Qt::transparent);QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);p.setBrush(QColor("#e5eaf1"));p.drawRoundedRect(QRectF(3,3,170,126),9,9);
+        QPixmap pm(148,148);pm.fill(Qt::transparent);
+        QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
         if(item.folder){
-            p.setBrush(QColor("#efaa90"));p.drawRoundedRect(QRectF(40,33,55,26),5,5);
-            p.setBrush(QColor("#ffc6a8"));p.drawRoundedRect(QRectF(40,46,96,57),7,7);
-            p.setBrush(QColor("#fff4eb"));p.drawRoundedRect(QRectF(50,53,76,43),4,4);
+            p.setPen(QPen(QColor("#a9b8c8"),1));p.setBrush(QColor("#d8e1ec"));
+            p.drawRect(QRectF(4,4,140,140));
         }else{
-            double s=std::min(138.0/item.width,105.0/item.height);
-            QRectF r((176-item.width*s)/2,(132-item.height*s)/2,item.width*s,item.height*s);
-            p.setBrush(QColor("#bcc8d7"));p.drawRect(r.translated(2,3));p.setBrush(Qt::white);p.setPen(QColor("#c0cad6"));p.drawRect(r);
-        }return QIcon(pm);
+            const double scale=std::min(140.0/item.width,140.0/item.height);
+            const QRectF r((148-item.width*scale)/2,(148-item.height*scale)/2,item.width*scale,item.height*scale);
+            p.setPen(QPen(QColor("#c4ced9"),1));p.setBrush(Qt::white);p.drawRect(r);
+        }
+        return QIcon(pm);
     }
     void refreshGallery(){
         QSignalBlocker blockSignals(artworks);
-        artworks->clear();int total=0,count=0;
-        for(auto& a:gallery.items){
-            if(!a.folder)++total;if(a.parent!=gallery.current)continue;++count;
-            auto* item=new QListWidgetItem(thumbnail(a),QString::fromStdWString(a.name)+(a.folder?"\nPasta":"\n"+dimensions(a.width,a.height)),artworks);
+        artworks->clear();int count=0;
+        for(const auto& a:gallery.items){
+            if(a.parent!=gallery.current)continue;++count;
+            auto* item=new QListWidgetItem(thumbnail(a),QString::fromStdWString(a.name),artworks);
             item->setData(Qt::UserRole,a.id);item->setToolTip(QString::fromStdWString(a.name));
-            item->setSelected(gallery.selected.count(a.id));item->setSizeHint({198,184});
+            item->setSizeHint({166,174});
+            item->setSelected(gallery.selected.count(a.id));
         }
         galleryTitle->setText(gallery.current?QString::fromStdWString(gallery.get(gallery.current).name):"A minha galeria");
-        galleryCount->setText(QString("%1 obras • %2 itens nesta pasta").arg(total).arg(count));
-        galleryBody->setCurrentIndex(count?0:1);updateSelection();
+        galleryBody->setCurrentIndex(count?0:1);
     }
-    void updateSelection(){
-        selectionCount->setText(selecting?QString("%1 selecionados").arg(gallery.selected.size()):"");
-        moveBtn->setVisible(selecting);moveBtn->setEnabled(!gallery.selected.empty());
-        renameBtn->setEnabled(gallery.selected.size()==1||gallery.current);
-        selectBtn->setText(selecting?"Concluir":"Selecionar");
+    void setGallerySelection(bool enabled){
+        selecting=enabled;gallery.selected.clear();
+        artworks->setSelectionMode(enabled?QAbstractItemView::MultiSelection:QAbstractItemView::NoSelection);
+        refreshGallery();
+    }
+    void renameGalleryItem(int id){
+        if(!id)return;
+        bool ok;auto name=QInputDialog::getText(this,"Renomear","Nome",QLineEdit::Normal,QString::fromStdWString(gallery.get(id).name),&ok).trimmed();
+        if(ok&&!name.isEmpty()&&name.size()<=100){gallery.get(id).name=name.toStdWString();refreshGallery();}
+    }
+    void galleryContextMenu(const QPoint& pos){
+        auto* item=artworks->itemAt(pos);
+        const int id=item?item->data(Qt::UserRole).toInt():0;
+        QMenu m;
+        if(selecting){
+            m.addAction("Concluir seleção",this,[this]{setGallerySelection(false);});
+        }else{
+            if(id)m.addAction("Renomear",this,[this,id]{renameGalleryItem(id);});
+            else if(gallery.current)m.addAction("Renomear pasta",this,[this]{renameGalleryItem(gallery.current);});
+            m.addAction("Selecionar itens",this,[this,id]{setGallerySelection(true);if(id){gallery.selected.insert(id);refreshGallery();}});
+        }
+        if((selecting&&!gallery.selected.empty())||(!selecting&&id)){
+            auto* dest=m.addMenu("Mover para pasta");
+            const auto ids=selecting?gallery.selected:std::set<int>{id};
+            auto addDest=[&](int target,QString name){
+                bool valid=true;
+                for(int p=target;p;p=gallery.get(p).parent)if(ids.count(p))valid=false;
+                auto* action=dest->addAction(name,this,[this,ids,target]{
+                    gallery.selected=ids;
+                    if(gallery.move(target))setGallerySelection(false);
+                    else notice("Destino inválido.");
+                });
+                action->setEnabled(valid);
+            };
+            addDest(0,"A minha galeria");
+            for(const auto& a:gallery.items)if(a.folder)addDest(a.id,QString::fromStdWString(a.name));
+        }
+        m.exec(artworks->viewport()->mapToGlobal(pos));
     }
     void buildHome(){
         home=block("home");auto* l=col(home,36,12);l->addStretch(2);
@@ -360,26 +392,24 @@ class MainWindow : public QMainWindow {
     }
     void buildGallery(){
         galleryPage=block("gallery");auto* l=col(galleryPage,0,0);
-        auto* header=block("chrome");auto* h=row(header,12);auto* back=tool("Voltar","chevron-left");h->addWidget(back);
-        auto* titles=col(nullptr,0,2);galleryTitle=label("A minha galeria","heading");galleryCount=label("","muted");titles->addWidget(galleryTitle);titles->addWidget(galleryCount);h->addLayout(titles);h->addStretch();
-        auto* add=button("Novo","plus",true);selectBtn=button("Selecionar");renameBtn=button("Renomear");h->addWidget(add);h->addWidget(selectBtn);h->addWidget(renameBtn);l->addWidget(header);
-        auto* sub=block("gallerySub");auto* sr=row(sub,10);sr->addWidget(label("Armazenamento da sessão","lightMuted"));sr->addStretch();selectionCount=label("","lightMuted");sr->addWidget(selectionCount);moveBtn=button("Mover para pasta","move");sr->addWidget(moveBtn);l->addWidget(sub);
-        galleryBody=new QStackedWidget;artworks=new QListWidget;artworks->setObjectName("artworks");artworks->setViewMode(QListView::IconMode);artworks->setResizeMode(QListView::Adjust);artworks->setMovement(QListView::Static);artworks->setWrapping(true);artworks->setIconSize({176,132});artworks->setGridSize({208,194});artworks->setSpacing(8);artworks->setSelectionMode(QAbstractItemView::NoSelection);galleryBody->addWidget(artworks);
+        auto* header=block("chrome");auto* h=row(header,7);
+        auto* back=tool("Voltar","chevron-left");h->addWidget(back);
+        galleryTitle=label("A minha galeria","heading");h->addWidget(galleryTitle);h->addStretch();
+        auto* add=button("Novo","plus",true);h->addWidget(add);l->addWidget(header);
+        galleryBody=new QStackedWidget;artworks=new QListWidget;artworks->setObjectName("artworks");
+        artworks->setViewMode(QListView::IconMode);artworks->setResizeMode(QListView::Adjust);
+        artworks->setMovement(QListView::Static);artworks->setWrapping(true);artworks->setWordWrap(false);
+        artworks->setTextElideMode(Qt::ElideRight);artworks->setIconSize({148,148});
+        artworks->setGridSize({176,184});artworks->setSpacing(6);
+        artworks->setSelectionMode(QAbstractItemView::NoSelection);
+        artworks->setContextMenuPolicy(Qt::CustomContextMenu);
+        galleryBody->addWidget(artworks);
         auto* emptyPage=block("emptyPage");auto* e=col(emptyPage);e->addStretch();auto* em=label("Nenhuma obra nesta pasta","emptyTitle");em->setAlignment(Qt::AlignCenter);e->addWidget(em);empty=label("Crie uma tela para começar.","lightMuted");empty->setAlignment(Qt::AlignCenter);e->addWidget(empty);auto* ec=button("Nova tela","plus",true);ec->setFixedWidth(200);e->addWidget(ec,0,Qt::AlignHCenter);e->addStretch();galleryBody->addWidget(emptyPage);l->addWidget(galleryBody,1);
-        connectButton(back,[this]{closePanel();if(!gallery.back()){showPage(home);selecting=false;}refreshGallery();});
+        connectButton(back,[this]{closePanel();setGallerySelection(false);if(!gallery.back())showPage(home);refreshGallery();});
         connectButton(add,[this,add]{newMenu(add);});connectButton(ec,[this]{newCanvas();});
-        connectButton(selectBtn,[this]{selecting=!selecting;gallery.selected.clear();artworks->setSelectionMode(selecting?QAbstractItemView::MultiSelection:QAbstractItemView::NoSelection);refreshGallery();});
-        connect(artworks,&QListWidget::itemSelectionChanged,this,[this]{if(!selecting)return;gallery.selected.clear();for(auto* i:artworks->selectedItems())gallery.selected.insert(i->data(Qt::UserRole).toInt());updateSelection();});
+        connect(artworks,&QListWidget::customContextMenuRequested,this,[this](const QPoint& p){galleryContextMenu(p);});
+        connect(artworks,&QListWidget::itemSelectionChanged,this,[this]{if(!selecting)return;gallery.selected.clear();for(auto* i:artworks->selectedItems())gallery.selected.insert(i->data(Qt::UserRole).toInt());});
         connect(artworks,&QListWidget::itemClicked,this,[this](QListWidgetItem* i){if(selecting)return;int id=i->data(Qt::UserRole).toInt();if(gallery.get(id).folder){gallery.enter(id);refreshGallery();}else openDocument(id);});
-        connectButton(renameBtn,[this]{
-            int id=gallery.selected.size()==1?*gallery.selected.begin():gallery.current;if(!id)return;
-            bool ok;auto name=QInputDialog::getText(this,"Renomear","Nome",QLineEdit::Normal,QString::fromStdWString(gallery.get(id).name),&ok).trimmed();
-            if(ok&&!name.isEmpty()&&name.size()<=100){gallery.get(id).name=name.toStdWString();refreshGallery();}
-        });
-        connectButton(moveBtn,[this,move=moveBtn]{
-            QMenu m;auto addDest=[&](int id,QString name){auto* a=m.addAction(name,this,[this,id]{if(gallery.move(id))refreshGallery();else notice("Destino inválido.");});a->setEnabled(gallery.canMove(id));};
-            addDest(0,"A minha galeria");for(auto& a:gallery.items)if(a.folder)addDest(a.id,QString::fromStdWString(a.name));menuAt(move,m);
-        });
     }
     void showPanel(QString name,QWidget* content,int width=350,Qt::DockWidgetArea area=Qt::RightDockWidgetArea){
         if(layerWindow)layerWindow->hide();activePanel=name;
@@ -1110,7 +1140,18 @@ public:
     }
     // Smoke checks for CI: exercise the real screen construction and panel layout.
     bool smoke(){
-        openGallery();newCanvas();QApplication::processEvents();
+        openGallery();QApplication::processEvents();
+        const int testFolder=gallery.add(L"Pasta de teste",true);
+        const int testArt=gallery.add(L"Obra de teste",false,1280,1280);
+        refreshGallery();
+        if(artworks->count()!=2||artworks->item(0)->text()!="Pasta de teste"||
+           artworks->item(1)->text()!="Obra de teste"||artworks->iconSize()!=QSize(148,148))return false;
+        setGallerySelection(true);artworks->item(1)->setSelected(true);
+        if(!gallery.selected.count(testArt)||!gallery.move(testFolder))return false;
+        setGallerySelection(false);gallery.enter(testFolder);refreshGallery();
+        if(artworks->count()!=1||artworks->item(0)->text()!="Obra de teste")return false;
+        gallery.back();refreshGallery();
+        newCanvas();QApplication::processEvents();
         if(activePanel!="Nova tela"||!dock->isVisible())return false;
         int id=gallery.add(L"Teste",false,1000,800);openDocument(id);QApplication::processEvents();
         if(pages->currentWidget()!=editor||document.layers.size()!=1)return false;
@@ -1197,13 +1238,12 @@ int main(int argc,char** argv){
       #section { font-weight:600; color:#ffb3a3; background:transparent; }
       #muted { color:#a9b8cb; background:transparent; }
       #gallery, #emptyPage, #artworks { background:#f3f5f8; color:#172336; }
-      #gallerySub { background:#e6ebf2; }
       #lightMuted { color:#485b72; background:transparent; }
       #emptyTitle { color:#172336; font-size:23px; font-weight:600; background:transparent; }
-      #artworks { border:0; padding:16px; }
-      #artworks::item { background:white; color:#172336; border:1px solid #d1d9e4; border-radius:8px; padding:8px; }
-      #artworks::item:hover { border-color:#ff806c; }
-      #artworks::item:selected { background:#ffe3dc; color:#172336; border:2px solid #e57261; }
+      #artworks { border:0; border-radius:0; padding:12px; outline:none; }
+      #artworks::item { background:transparent; color:#172336; border:1px solid transparent; border-radius:3px; padding:2px; }
+      #artworks::item:hover { background:#e6ebf2; }
+      #artworks::item:selected { background:#dae5f1; color:#172336; border:1px solid #7f9bbd; }
       QPushButton,QToolButton { background:#283950; color:#e9eff8; border:1px solid #42536b; border-radius:6px; padding:6px 10px; }
       QToolButton { border:1px solid transparent; padding:3px; background:transparent; }
       QPushButton:hover,QToolButton:hover { background:#3a4e68; border-color:#61758e; }
