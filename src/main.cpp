@@ -603,6 +603,10 @@ class MainWindow : public QMainWindow {
     }
     void updateBrushPreview(){
         if(!brushDock)return;
+        if(activeTool==10){
+            const bool erase=optionValues.value("vector.tool",0).toInt()==1;
+            brushDock->setIcon(icon(erase?"eraser":"pen-tool"));brushDock->setToolTip("Opções da ferramenta Vetor");return;
+        }
         const int mode=strokeModeForTool(activeTool);const int tipIndex=strokeTipIndex(mode);
         if(mode==8){
             const QStringList glyphs={"wand-sparkles","lasso","eraser","images","image","move"};
@@ -636,6 +640,8 @@ class MainWindow : public QMainWindow {
         placeEditorOverlays();canvas->setFocus();
     }
     void selectTool(int i){
+        const bool wasVector=activeTool==10;
+        if(wasVector&&i!=10&&activePanel=="Vetor")closePanel();
         const int previousMode=strokeModeForTool(activeTool);
         const int nextMode=strokeModeForTool(i);
         if(previousMode!=nextMode&&sizeBox&&opacityBox){
@@ -649,7 +655,7 @@ class MainWindow : public QMainWindow {
         }
         activeTool=i;
         if(i==4||i==5){lastQuickTool=i;updateQuickToggle();}
-        if(previousMode!=nextMode||(i>=4&&i<=8))updateBrushPreview();
+        if(previousMode!=nextMode||(i>=4&&i<=8)||i==10||wasVector)updateBrushPreview();
         updateSpecialGuide();
         if(auto* b=toolGroup->button(i))b->setChecked(true);
     }
@@ -747,7 +753,7 @@ class MainWindow : public QMainWindow {
             auto* cell=block("dockCell");auto* layout=row(cell,0,0);layout->addWidget(t,0,Qt::AlignCenter);b->addWidget(cell,1);connectButton(t,fn);return t;
         };
         quickToggle=addDock("Lápis / Borracha","pencil",[this]{selectTool(lastQuickTool==4?5:4);});quickToggle->setObjectName("quickTool");quickToggle->setIconSize({35,35});updateQuickToggle();
-        brushDock=addDock("Tipo de pincel","paintbrush",[this]{if(activeTool==8)specialPanel();else brushPanel();});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
+        brushDock=addDock("Tipo de pincel","paintbrush",[this]{if(activeTool==8)specialPanel();else if(activeTool==10)vectorPanel();else brushPanel();});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
         colorDock=addDock("Cor","palette",[this]{colorPanel();});updateSwatch();
         hideDock=addDock("Ocultar barras","chevron-down",[this]{setBarsHidden(!barsHidden);});hideDock->setObjectName("hideBars");
         addDock("Desfazer","undo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
@@ -1539,10 +1545,171 @@ class MainWindow : public QMainWindow {
         });
         (*rebuild)(specialMode());showPanel("Caneta especial",w,730,Qt::LeftDockWidgetArea);
     }
-    void vectorPanel(){configPanel("Vetor",360,[this](auto* f,auto*){
-        choice(f,"vector.mode","Operação",{"Criar traço","Selecionar traço","Editar pontos","Adicionar ponto","Excluir ponto","Dividir traço","Unir traços"});
-        number(f,"vector.width","Espessura",1,1000,3," px");flag(f,"vector.close","Fechar caminho");flag(f,"vector.fill","Preencher");colorField(f,"vector.color","Cor");
-    });}
+    void vectorPanel(){
+        if(panelToggle("Vetor"))return;
+        auto* w=block("panel");auto* l=col(w,8,8);
+        auto* modes=row(nullptr,0,5);l->addLayout(modes);
+        auto* group=new QButtonGroup(w);group->setObjectName("vectorModes");group->setExclusive(true);
+        const QStringList modeNames={"Selecionar","Borracha vetorial"};
+        for(int i=0;i<modeNames.size();++i){
+            auto* b=tool(modeNames[i],i==0?"pen-tool":"eraser");b->setObjectName("visualTile");b->setText(modeNames[i]);
+            b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);b->setIconSize({23,23});b->setMinimumHeight(42);
+            b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);b->setCheckable(true);
+            b->setChecked(i==std::clamp(optionValues.value("vector.tool",0).toInt(),0,1));group->addButton(b,i);modes->addWidget(b,1);
+        }
+        l->addWidget(divider());
+        auto* host=block("panel");auto* detail=col(host,0,7);l->addWidget(host,1);
+        // Each page is an interface state, not an operation on the document.
+        // Commands are intentionally delegated to the future vector engine.
+        enum {SelectPage=0,EraserPage,StylePage,CommandsPage,VerticesPage,SimplifyPage,OrderPage,VertexCommandsPage,ReorderPage};
+        auto rebuild=std::make_shared<std::function<void(int)>>();std::weak_ptr<std::function<void(int)>> weak=rebuild;
+        *rebuild=[=](int page){
+            replaceVisualBody(host);
+            auto* body=block("panel");body->setObjectName(QString("vectorPage%1").arg(page));body->setProperty("vectorPage",true);auto* c=col(body,0,7);detail->addWidget(body);
+            auto navigate=[weak](int p){if(auto fn=weak.lock())(*fn)(p);};
+            auto action=[this](QString command){notice(command+" · necessita do motor vetorial.");};
+            auto link=[&](QVBoxLayout* layout,QString name,QString glyph,int target){
+                auto* b=button(name);b->setIcon(panelIcon(glyph));b->setMinimumHeight(32);layout->addWidget(b);
+                connectButton(b,[=]{navigate(target);});return b;
+            };
+            auto command=[&](QVBoxLayout* layout,QString name,QString glyph){
+                auto* b=button(name);b->setIcon(panelIcon(glyph));b->setMinimumHeight(32);layout->addWidget(b);
+                connectButton(b,[=]{action(name);});return b;
+            };
+            auto header=[&](QString title,int back){
+                auto* h=row(nullptr,0,5);auto* b=tool("Voltar","chevron-left");b->setObjectName("visualStep");b->setFixedSize(28,28);
+                h->addWidget(b);h->addWidget(label(title,"section"),1);c->addLayout(h);connectButton(b,[=]{navigate(back);});
+            };
+            auto finish=[&](int back){
+                auto* b=button("Concluir","check");b->setObjectName("visualDone");c->addWidget(b,0,Qt::AlignRight);
+                connectButton(b,[=]{navigate(back);});
+            };
+            if(page==SelectPage){
+                auto* hint=label("Selecione uma forma ou arraste sobre várias na camada vetorial.","muted");hint->setWordWrap(true);c->addWidget(hint);
+                link(c,"Atributos da forma","settings-2",StylePage);
+                link(c,"Comandos vetoriais","ellipsis",CommandsPage);
+            }else if(page==EraserPage){
+                auto* form=new QFormLayout;form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);c->addLayout(form);
+                auto* eraseMode=new QComboBox;eraseMode->setObjectName("vectorEraseMode");eraseMode->addItems({"Até a interseção","Linha inteira"});
+                eraseMode->setCurrentIndex(std::clamp(optionValues.value("vector.erase.mode",0).toInt(),0,1));form->addRow("Modo",eraseMode);
+                auto* ends=new QComboBox;ends->setObjectName("vectorEraseEnd");ends->addItems({"Afinada","Arredondada"});
+                ends->setCurrentIndex(std::clamp(optionValues.value("vector.erase.end",0).toInt(),0,1));form->addRow("Extremidade do corte",ends);
+                auto* sample=new QLabel;sample->setAlignment(Qt::AlignCenter);sample->setFixedHeight(80);c->addWidget(sample);
+                auto redraw=[=]{
+                    QPixmap pm(300,80);pm.fill(QColor("#192331"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+                    p.setPen(QPen(QColor("#9fb4ce"),3,Qt::SolidLine,Qt::RoundCap));p.drawLine(150,9,150,71);
+                    QPainterPath path;path.moveTo(18,58);path.cubicTo(75,0,210,75,282,20);
+                    p.setPen(QPen(QColor("#e8edf6"),5,Qt::SolidLine,Qt::RoundCap));p.drawPath(path);
+                    p.setPen(QPen(QColor("#ff806c"),5,Qt::DashLine,Qt::RoundCap));
+                    if(eraseMode->currentIndex()==1){p.drawPath(path);}else{
+                        QPainterPath cut;cut.moveTo(150,37);cut.cubicTo(210,54,244,49,282,20);p.drawPath(cut);
+                        if(ends->currentIndex()==0){p.setPen(Qt::NoPen);p.setBrush(QColor("#ff806c"));QPolygonF taper;taper<<QPointF(150,37)<<QPointF(165,35)<<QPointF(165,45);p.drawPolygon(taper);}
+                        else{p.setPen(Qt::NoPen);p.setBrush(QColor("#ff806c"));p.drawEllipse(QPointF(150,37),3,3);}
+                    }
+                    p.end();sample->setPixmap(pm);ends->setEnabled(eraseMode->currentIndex()==0);
+                };
+                connect(eraseMode,&QComboBox::currentIndexChanged,body,[=](int i){optionValues["vector.erase.mode"]=i;redraw();});
+                connect(ends,&QComboBox::currentIndexChanged,body,[=](int i){optionValues["vector.erase.end"]=i;redraw();});redraw();
+            }else if(page==StylePage){
+                header("Atributos da forma",SelectPage);
+                auto* sample=new QLabel;sample->setAlignment(Qt::AlignCenter);sample->setFixedHeight(80);c->addWidget(sample);
+                auto repaint=[=]{
+                    QPixmap pm(300,80);pm.fill(QColor("#edf1f6"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+                    QPainterPath path;path.moveTo(30,57);path.cubicTo(50,5,115,3,148,38);path.cubicTo(182,70,238,12,270,38);path.lineTo(253,62);path.closeSubpath();
+                    const QColor line=optionValues.value("vector.color",QColor(Qt::black)).value<QColor>();
+                    const QColor fill=optionValues.value("vector.fillColor",QColor(Qt::transparent)).value<QColor>();
+                    const double thickness=std::clamp(optionValues.value("vector.width",3.0).toDouble(),.5,24.0);
+                    const bool felt=optionValues.value("vector.pen",0).toInt()==1;
+                    p.setPen(QPen(line,thickness,Qt::SolidLine,felt?Qt::RoundCap:Qt::FlatCap,felt?Qt::RoundJoin:Qt::MiterJoin));p.setBrush(fill);p.drawPath(path);p.end();sample->setPixmap(pm);
+                };
+                auto* form=new QFormLayout;form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);c->addLayout(form);
+                auto color=[&](QString key,QString title,QColor initial){
+                    auto* b=button("");form->addRow(title,b);
+                    auto refresh=[=]{const QColor value=optionValues.value(key,initial).value<QColor>();b->setText(value.alpha()?value.name(QColor::HexRgb):"Sem cor");b->setStyleSheet(value.alpha()?QString("background:%1;color:%2;").arg(value.name(),value.lightness()>145?"#172336":"white"):QString());};
+                    refresh();connectButton(b,[=]{
+                        const QColor chosen=QColorDialog::getColor(optionValues.value(key,initial).value<QColor>(),this,title,QColorDialog::ShowAlphaChannel);
+                        if(chosen.isValid()){optionValues[key]=chosen;refresh();repaint();}
+                    });
+                };
+                color("vector.color","Cor do traço",Qt::black);
+                auto* pen=new QComboBox;pen->addItems({"Caneta vetorial (bico)","Caneta vetorial (feltro)"});pen->setCurrentIndex(std::clamp(optionValues.value("vector.pen",0).toInt(),0,1));form->addRow("Tipo de caneta",pen);
+                connect(pen,&QComboBox::currentIndexChanged,body,[=](int value){optionValues["vector.pen"]=value;repaint();});
+                auto* thicknessControl=block("panel");auto* thicknessRow=row(thicknessControl,0,4);
+                auto* less=tool("Diminuir espessura","minus");less->setObjectName("visualStep");less->setFixedSize(24,27);thicknessRow->addWidget(less);
+                auto* sz=new QDoubleSpinBox;sz->setObjectName("visualValue");sz->setAccessibleName("Espessura do traço");sz->setDecimals(1);sz->setRange(.1,1000);sz->setSingleStep(.5);sz->setButtonSymbols(QAbstractSpinBox::NoButtons);sz->setAlignment(Qt::AlignCenter);sz->setFixedWidth(72);sz->setSuffix(" px");sz->setValue(optionValues.value("vector.width",3.0).toDouble());thicknessRow->addWidget(sz);
+                auto* thicknessSlider=new QSlider(Qt::Horizontal);thicknessSlider->setObjectName("visualSlider");thicknessSlider->setRange(1,10000);thicknessSlider->setValue(qRound(sz->value()*10));thicknessRow->addWidget(thicknessSlider,1);
+                auto* more=tool("Aumentar espessura","plus");more->setObjectName("visualStep");more->setFixedSize(24,27);thicknessRow->addWidget(more);form->addRow("Espessura",thicknessControl);
+                connect(less,&QToolButton::clicked,sz,&QDoubleSpinBox::stepDown);connect(more,&QToolButton::clicked,sz,&QDoubleSpinBox::stepUp);
+                connect(thicknessSlider,&QSlider::valueChanged,sz,[=](int value){sz->setValue(value/10.0);});
+                connect(sz,&QDoubleSpinBox::valueChanged,body,[=](double value){{QSignalBlocker guard(thicknessSlider);thicknessSlider->setValue(qRound(value*10));}optionValues["vector.width"]=value;repaint();});
+                color("vector.fillColor","Cor do preenchimento",Qt::transparent);repaint();
+                c->addWidget(divider());link(c,"Ordem das formas","layers",OrderPage);command(c,"Excluir formas","trash-2");finish(SelectPage);
+            }else if(page==CommandsPage){
+                header("Comandos vetoriais",SelectPage);
+                link(c,"Editar vértices","pencil",VerticesPage);link(c,"Simplificar vértices","spline",SimplifyPage);
+                command(c,"Trazer para frente","arrow-up");command(c,"Enviar para trás","arrow-down");link(c,"Reordenar formas","layers",ReorderPage);
+                auto* flips=row(nullptr,0,5);c->addLayout(flips);
+                for(auto spec:QVector<QPair<QString,QString>>{{"Espelhar horizontal","flip-horizontal"},{"Espelhar vertical","flip-vertical"}}){
+                    auto* b=button(spec.first);b->setIcon(panelIcon(spec.second));flips->addWidget(b,1);connectButton(b,[=]{action(spec.first);});
+                }
+                command(c,"Converter em polilinha","shapes");command(c,"Converter em curva","spline");
+                command(c,"Abrir forma fechada","corner-down-right");command(c,"Fechar forma aberta","check");
+                command(c,"Desmarcar formas","square-dashed");command(c,"Excluir formas","trash-2");
+            }else if(page==VerticesPage||page==SimplifyPage){
+                const bool simplify=page==SimplifyPage;
+                header(simplify?"Simplificar vértices":"Editar vértices",CommandsPage);
+                auto* sample=new QLabel;sample->setAlignment(Qt::AlignCenter);sample->setFixedHeight(102);c->addWidget(sample);
+                auto repaint=[=]{
+                    QPixmap pm(300,102);pm.fill(QColor("#edf1f6"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+                    const int strength=optionValues.value("vector.simplify.strength",10).toInt();
+                    const int threshold=optionValues.value("vector.simplify.angle",7).toInt();
+                    const int count=simplify?std::max(4,21-strength*17/100):5;
+                    QVector<QPointF> pts;for(int i=0;i<count;++i){qreal t=qreal(i)/(count-1);pts.append(QPointF(16+268*t,51+25*std::sin(t*6.283185)+(simplify?std::sin(t*35)*(100-strength)/45.0:0)));}
+                    p.setPen(QPen(QColor("#354b65"),3,Qt::SolidLine,Qt::RoundCap));QPainterPath path;path.moveTo(pts.front());
+                    for(int i=1;i<pts.size();++i){const auto a=pts[i-1],b=pts[i];if(simplify&&threshold>90)path.lineTo(b);else path.cubicTo(a+(b-a)*.35+QPointF(0,-6),a+(b-a)*.65+QPointF(0,6),b);}
+                    p.drawPath(path);
+                    if(!simplify||optionValues.value("vector.simplify.show",true).toBool()){
+                        p.setPen(QPen(QColor("#324960"),1));p.setBrush(QColor("#ffffff"));for(auto point:pts)p.drawEllipse(point,3.5,3.5);
+                    }
+                    if(!simplify&&optionValues.value("vector.vertices.handles",true).toBool()){
+                        const int mode=optionValues.value("vector.vertices.handleMode",0).toInt();const QPointF center=pts[count/2];
+                        const QPointF left=center+QPointF(-35,mode==2?-24:15),right=center+QPointF(mode==1?50:35,mode==2?8:mode==1?-21:-15);
+                        p.setPen(QPen(QColor("#537ca6"),1.5));p.drawLine(left,center);p.drawLine(center,right);p.setBrush(QColor("#537ca6"));p.drawEllipse(left,3,3);p.drawEllipse(right,3,3);p.drawEllipse(center,4,4);
+                    }
+                    p.end();sample->setPixmap(pm);
+                };
+                auto check=[&](QString key,QString title,bool initial){
+                    auto* toggle=new QCheckBox(title);toggle->setChecked(optionValues.value(key,initial).toBool());c->addWidget(toggle);
+                    connect(toggle,&QCheckBox::toggled,body,[=](bool value){optionValues[key]=value;repaint();});
+                };
+                if(simplify){
+                    visualSlider(c,"vector.simplify.strength","Força",0,100,10,"%",repaint);
+                    visualSlider(c,"vector.simplify.angle","Limite angular",0,180,7,"°",repaint);check("vector.simplify.show","Mostrar vértices",true);
+                }else{
+                    check("vector.vertices.handles","Mostrar alças",true);
+                    auto* form=new QFormLayout;c->addLayout(form);auto* handleMode=new QComboBox;handleMode->setObjectName("vectorHandleMode");handleMode->addItems({"Suave","Normal","Angular"});
+                    handleMode->setCurrentIndex(std::clamp(optionValues.value("vector.vertices.handleMode",0).toInt(),0,2));form->addRow("Tipo de alça",handleMode);
+                    connect(handleMode,&QComboBox::currentIndexChanged,body,[=](int mode){optionValues["vector.vertices.handleMode"]=mode;repaint();});
+                    link(c,"Comandos dos vértices","ellipsis",VertexCommandsPage);
+                }
+                repaint();finish(CommandsPage);
+            }else if(page==VertexCommandsPage){
+                header("Comandos dos vértices",VerticesPage);
+                command(c,"Excluir vértices selecionados","trash-2");
+            }else if(page==OrderPage||page==ReorderPage){
+                header(page==OrderPage?"Ordem das formas":"Reordenar formas",page==OrderPage?StylePage:CommandsPage);
+                if(page==OrderPage){command(c,"Trazer para frente","arrow-up");command(c,"Enviar para trás","arrow-down");link(c,"Reordenar formas","layers",ReorderPage);}
+                else{auto* hint=label("A lista será preenchida pelas formas da camada vetorial quando o motor estiver integrado.","muted");hint->setWordWrap(true);c->addWidget(hint);auto* empty=new QListWidget;empty->setObjectName("vectorShapeOrder");empty->setMinimumHeight(90);empty->setDragDropMode(QAbstractItemView::InternalMove);c->addWidget(empty);}
+            }
+            c->addStretch();
+            if(activePanel=="Vetor"&&optionWindow&&optionWindow->isVisible()){
+                body->layout()->activate();detail->activate();l->activate();
+                optionWindow->resize(optionWindow->width(),std::clamp(w->sizeHint().height()+52,240,std::max(240,canvas->height()-178)));placeEditorOverlays();
+            }
+        };
+        connect(group,&QButtonGroup::idClicked,w,[=](int i){optionValues["vector.tool"]=i;updateBrushPreview();(*rebuild)(i==0?SelectPage:EraserPage);});
+        (*rebuild)(group->checkedId()==1?EraserPage:SelectPage);showPanel("Vetor",w,470);
+    }
     void textPanel(){configPanel("Texto",400,[this](auto* f,auto*){
         auto* text=new QTextEdit;text->setPlaceholderText("Digite seu texto");text->setPlainText(optionValues.value("text.content").toString());text->setMinimumHeight(75);f->addRow("Texto",text);
         connect(text,&QTextEdit::textChanged,text,[this,text]{optionValues["text.content"]=text->toPlainText();});
@@ -1835,6 +2002,18 @@ public:
         if(std::abs(canvas->copyOrigin.x()-.5)>.01||std::abs(canvas->copyOrigin.y()-.5)>.01)return false;
         special->button(0)->click();if(sizeBox->value()!=88.5||canvas->copyGuide)return false;
         selectTool(4);if(sizeBox->value()!=savedBrushSize||opacityBox->value()!=savedBrushOpacity||canvas->copyGuide)return false;
+        activateTool(10);QApplication::processEvents();
+        if(activePanel!="Vetor"||!optionWindow||!optionWindow->isVisible())return false;
+        auto* vectorModes=optionWindow->findChild<QButtonGroup*>("vectorModes");if(!vectorModes||vectorModes->buttons().size()!=2)return false;
+        vectorModes->button(1)->click();QApplication::processEvents();
+        auto* eraserMode=optionWindow->findChild<QComboBox*>("vectorEraseMode");auto* eraserEnd=optionWindow->findChild<QComboBox*>("vectorEraseEnd");
+        if(!eraserMode||!eraserEnd||eraserMode->count()!=2||eraserEnd->count()!=2)return false;
+        eraserMode->setCurrentIndex(1);if(eraserEnd->isEnabled())return false;eraserMode->setCurrentIndex(0);if(!eraserEnd->isEnabled())return false;
+        vectorModes->button(0)->click();QApplication::processEvents();
+        auto clickVector=[&](const QString& text){for(auto* b:optionWindow->findChildren<QPushButton*>())if(b->isVisible()&&b->text()==text){b->click();QApplication::processEvents();return true;}return false;};
+        if(!clickVector("Comandos vetoriais")||!clickVector("Editar vértices")||!optionWindow->findChild<QComboBox*>("vectorHandleMode"))return false;
+        if(!clickVector("Concluir")||!clickVector("Simplificar vértices")||!optionWindow->findChild<QWidget*>("vectorPage5"))return false;
+        selectTool(4);if(activePanel=="Vetor"||sizeBox->value()!=savedBrushSize)return false;
         hideDock->click();QApplication::processEvents();
         if(!barsHidden||quickTools->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
         hideDock->click();QApplication::processEvents();
@@ -1957,7 +2136,7 @@ int main(int argc,char** argv){
       #layerCell { background:transparent; }
       #layerWindow, #optionWindow { background:rgba(16,24,39,209); border-radius:10px; border:1px solid rgba(255,255,255,30); }
       #optionScroll { background:transparent; border:0; }
-      #optionWindow #panel, #optionWindow QLabel { background:transparent; }
+      #optionWindow #panel, #optionWindow QWidget[vectorPage="true"], #optionWindow QLabel { background:transparent; }
       #optionWindow #visualTiles { background:transparent; }
       #optionWindow QToolButton#visualTile { background:#202d3e; color:#e9eff8; border:1px solid #405269; border-radius:5px; padding:3px; font-size:11px; }
       #optionWindow QToolButton#visualTile:checked { background:#506780; border:1px solid #a2bbd4; color:white; font-weight:600; }
