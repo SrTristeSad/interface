@@ -5,16 +5,16 @@ Mantém a identidade azul-tinta/coral e o fluxo de trabalho do projeto Lua, com 
 barras mais compactas, galeria responsiva e painéis destacáveis. O nome Paint Interface é provisório.
 
 **Escopo:** somente interface gráfica. Não há motor de pintura, edição de pixels, renderização de camadas,
-licenciamento, nuvem, importação ou exportação de imagens. A galeria e as propriedades dos documentos
-são simuladas em memória; as preferências da interface persistem via QSettings.
+licenciamento ou nuvem. A galeria e os objetos de prévia podem ser salvos localmente em .paintproj;
+importação e exportação de imagens compostas são suportadas. Preferências persistem via QSettings.
 
 ## Recursos
 
 - Inicio → galeria → tela nova → editor; galeria com pastas aninhadas, seleção, renomeação e movimentação.
-- Painel de tela nova à direita: 13 modelos, largura/altura editáveis e DPI nos formatos de papel.
+- Painel de tela nova à direita: 13 modelos, largura e altura editáveis, sem DPI na criação.
 - Editor com as 15 ferramentas da base Lua, 7 ações superiores, dock de 8 ações, espessura e opacidade.
-- Pincéis: 12 modelos, pesquisa e prévia sintética; coleções não implementadas indicadas como indisponíveis.
-- Cor: seletor Qt embutido, RGB/HSV/alpha conforme o seletor, HEX, cor anterior e paleta.
+- Pincéis: 12 modelos, pesquisa, prévia sintética e coleções personalizadas persistentes.
+- Cor: seletor próprio de cores, RGB/HSV, opacidade, HEX, cor anterior, paleta e histórico.
 - Camadas: seleção, visibilidade, pressionar o olho por 500 ms para Solo, restauração, opacidade,
   mesclagem, recorte, bloqueio alfa, bloqueio, renomear, adicionar, excluir e fundo visual.
 - Visualização: zoom (roda), rotação (Shift+roda), pan (botão central ou Espaço+arrastar),

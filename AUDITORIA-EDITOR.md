@@ -9,16 +9,16 @@ A estrutura visual aprovada permanece: barras, ícones e controles flutuantes, p
 - Galeria: detalhes/visualização com navegação, duplicação, ordenação, lixeira e restauração por menu contextual.
 - Projeto local .paintproj, exportação/importação, salvamento da galeria no diretório de dados da aplicação e autosave da sessão. Dados editáveis guardados: metadados de camadas, imagem base, materiais posicionados, textos, quadros, seleção e miniatura. Guias, vistas e configurações específicas de obra ainda não são serializadas.
 - Preferências: importação de backup, curva de pressão interativa, persistência dos ajustes e das coleções de pontas.
-- Importação/exportação de uma ponta por arquivo .paintbrush, ajustes em backup e importação de fontes (sessão). Paleta reordenável por menu contextual.
-- Atalhos Ctrl+C/X/V para seleção na tela. Diagnóstico do smoke test com número da linha em arquivo e saída no CI.
+- Editor local de padrões de ponta (128×128, pincel/borracha/importação PNG), coleções independentes, favoritos, importação/exportação de pontas em .paintbrush, ajustes em backup e importação de fontes (sessão). Paleta reordenável por menu contextual. Biblioteca local de materiais, favoritos e histórico persistentes.
+- Atalhos Ctrl+C/X/V para seleção na tela e editor de atalhos existentes. Arrastar arquivos para a galeria. Diagnóstico do smoke test com número da linha em arquivo e saída no CI.
 
 ## Limitações / pendências de integração
 - Motor de pintura: traçado, borracha, preenchimento, borrar, desfoque, caneta especial, vetor, ajuste, mesclagem, máscaras, pastas hierárquicas e histórico de desenho. Tipos e parâmetros não são algoritmo executado.
 - Filtros: interface de ajustes; não há prévia/efeito raster aplicado ao documento. Valores são uma proposta de integração, não paridade comprovada com outro aplicativo.
 - Camadas: tipos registrados ainda não organizam objetos em hierarquia; faltam composição completa, miniaturas individuais de todo tipo, exportação de camada, retículas, PSD editável.
-- Pincéis: ainda uma ponta personalizada por modelo e família; faltam biblioteca de favoritos, duplicatas independentes, editor de padrões e prévia do motor; importação local não é compatível com QR de terceiros.
+- Pincéis: falta prévia produzida pelo motor; importação local não é compatível com QR de terceiros.
 - Transformação, seleção e régua: implementação completa depende do motor, os controles já existentes foram preservados.
-- Faltam histórico/timelapse real, editor de animação (módulo separado), modelos 3D, configurações completas de tablet e gestos, configuração de atalhos, biblioteca persistente de materiais; serviços comerciais/online fora de escopo.
+- Faltam histórico/timelapse real, editor de animação (módulo separado), modelos 3D, configurações completas de tablet e gestos, recursos avançados da biblioteca de materiais; serviços comerciais/online fora de escopo.
 - Teste Qt/Windows depende do GitHub Actions. O teste do modelo pode ser executado independentemente com CMake -DBUILD_GUI=OFF.
 
 Não há afirmação de paridade completa; esta revisão completa vários painéis e fluxos sem alterar a distribuição das barras.
