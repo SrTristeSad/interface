@@ -280,12 +280,18 @@ class MainWindow : public QMainWindow {
     QVector<QColor> swatches={Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};
     QStringList brushes={"Caneta suave","Caneta dura","Caneta com sangramento","Marcador suave","Marcador duro","Marcador desvanecido","Aerógrafo normal","Aerógrafo triangular","Aerógrafo trapézio 20%","Aerógrafo trapézio 40%","Lápis nº 2","Aquarela opaca"};
     LayerWindow* layerWindow=nullptr;
+    LayerWindow* optionWindow=nullptr;
     std::function<void()> refreshLayerPanel;
     bool layerPlaced=false;
     void notice(const QString& msg){statusBar()->showMessage(msg,4500);}
     void connectButton(QAbstractButton* b,std::function<void()> fn){connect(b,&QAbstractButton::clicked,this,[fn]{fn();});}
-    void closePanel(){dock->hide();if(layerWindow)layerWindow->hide();activePanel.clear();}
+    void closePanel(){dock->hide();if(layerWindow)layerWindow->hide();if(optionWindow)optionWindow->hide();activePanel.clear();}
     bool eventFilter(QObject* watched,QEvent* e) override {
+        if(optionWindow&&optionWindow->isVisible()&&watched==canvas&&
+           (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
+           !QApplication::activePopupWidget()&&!QApplication::activeModalWidget()){
+            closePanel();e->accept();return true;
+        }
         if(layerWindow&&layerWindow->isVisible()&&
            (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
            !QApplication::activePopupWidget()&&!QApplication::activeModalWidget()){
@@ -375,7 +381,25 @@ class MainWindow : public QMainWindow {
         });
     }
     void showPanel(QString name,QWidget* content,int width=350,Qt::DockWidgetArea area=Qt::RightDockWidgetArea){
-        if(layerWindow)layerWindow->hide();activePanel=name;dock->setWindowTitle(name);
+        if(layerWindow)layerWindow->hide();activePanel=name;
+        if(pages->currentWidget()==editor){
+            dock->hide();
+            if(optionWindow){optionWindow->hide();optionWindow->deleteLater();}
+            optionWindow=new LayerWindow(canvas);optionWindow->setObjectName("optionWindow");optionWindow->setMinimumSize(270,220);
+            auto* root=col(optionWindow,8,6);
+            auto* header=block("layerHeader");header->setFixedHeight(25);header->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto* hr=row(header,4,0);hr->addWidget(label(name,"layerTitle"));hr->addStretch();
+            auto* handle=block("layerHandle");handle->setFixedSize(42,3);hr->addWidget(handle);hr->addStretch();root->addWidget(header);
+            auto* scroll=new QScrollArea;scroll->setObjectName("optionScroll");scroll->setWidgetResizable(true);
+            scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(content);root->addWidget(scroll,1);
+            const int w=std::min(canvas->width()-28,std::max(width,content->minimumSizeHint().width()+20));
+            const int available=std::max(220,canvas->height()-178);
+            const int height=std::clamp(content->sizeHint().height()+52,240,std::max(240,available));
+            optionWindow->resize(w,height);
+            optionWindow->move(area==Qt::LeftDockWidgetArea?76:std::max(8,canvas->width()-w-12),60);
+            optionWindow->show();placeEditorOverlays();return;
+        }
+        if(optionWindow)optionWindow->hide();dock->setWindowTitle(name);
         if(auto* old=dock->widget()){old->setParent(nullptr);old->deleteLater();}
         dock->setWidget(content);addDockWidget(area,dock);dock->setFloating(false);dock->show();resizeDocks({dock},{width},Qt::Horizontal);
     }
@@ -474,6 +498,13 @@ class MainWindow : public QMainWindow {
         const int width=std::min(canvas->width(),sizeControls->sizeHint().width());
         sizeControls->setGeometry((canvas->width()-width)/2,std::max(0,dockY-sizeControls->height()),width,48);
         placeRail();quickTools->raise();sizeControls->raise();bottomDock->raise();
+        if(optionWindow&&optionWindow->isVisible()){
+            optionWindow->fit();
+            const int maxHeight=std::max(optionWindow->minimumHeight(),dockY-sizeControls->height()-68);
+            if(optionWindow->height()>maxHeight)optionWindow->resize(optionWindow->width(),maxHeight);
+            optionWindow->move(optionWindow->x(),std::min(optionWindow->y(),std::max(0,dockY-sizeControls->height()-optionWindow->height()-6)));
+            optionWindow->raise();
+        }
         if(layerWindow){
             layerWindow->fit();
             const int limit=std::max(0,dockY-sizeControls->height()-layerWindow->height()-6);
@@ -492,16 +523,16 @@ class MainWindow : public QMainWindow {
         // Keep only the seven quick tools, floating in the upper-right corner.
         quickTools=block("quickTools");quickTools->setParent(canvas);quickTools->setAttribute(Qt::WA_StyledBackground,true);auto* h=row(quickTools,4,5);
         auto addQuick=[&](QString name,QString glyph,std::function<void()> fn){auto* b=tool(name,glyph);h->addWidget(b);connectButton(b,fn);};
-        addQuick("Visualização","maximize",[this]{viewPanel();});addQuick("Seleção","square-dashed",[this]{auxPanel("Seleção",{"Selecionar tudo","Inverter seleção","Limpar seleção"});});
-        addQuick("Estabilizador","activity",[this]{auxPanel("Estabilizador",{"Ativar estabilizador","Suavização"},true);});
-        addQuick("Formas","shapes",[this]{auxPanel("Formas",{"Linha","Retângulo","Elipse"});});addQuick("Régua","ruler",[this]{auxPanel("Régua",{"Reta","Simetria","Perspectiva"});});
-        addQuick("Materiais","images",[this]{notice("Materiais requerem um motor de imagens.");});addQuick("Preferências","settings-2",[this]{settingsPanel();});
+        addQuick("Visualização","maximize",[this]{viewPanel();});addQuick("Seleção","square-dashed",[this]{selectionPanel();});
+        addQuick("Estabilizador","activity",[this]{stabilizerPanel();});
+        addQuick("Formas","shapes",[this]{shapePanel();});addQuick("Régua","ruler",[this]{rulerPanel();});
+        addQuick("Materiais","images",[this]{materialsPanel();});addQuick("Preferências","settings-2",[this]{settingsPanel();});
         // Float above the viewport, not in a full-height column that displaces the canvas.
         rail=block("rail");rail->setParent(canvas);rail->setAttribute(Qt::WA_StyledBackground,true);
         rail->setFixedSize(58,578);railLayout=col(rail,3,0);
         toolGroup=new QButtonGroup(this);toolGroup->setExclusive(true);
         for(int i=0;i<15;++i){auto* b=new RailButton(i);railLayout->addWidget(b,0,Qt::AlignHCenter);toolGroup->addButton(b,i);}
-        connect(toolGroup,&QButtonGroup::idClicked,this,[this](int i){selectTool(i);if(i==11)auxPanel("Texto",{"Negrito","Itálico","Contorno"});});
+        connect(toolGroup,&QButtonGroup::idClicked,this,[this](int i){activateTool(i);});
         canvas->resized=[this]{placeEditorOverlays();};
         sizeControls=block("sizeControls");sizeControls->setParent(canvas);sizeControls->setAttribute(Qt::WA_StyledBackground,true);auto* cl=row(sizeControls,6,24);
         sizeControls->setFixedHeight(48);cl->addStretch();
@@ -538,14 +569,14 @@ class MainWindow : public QMainWindow {
         canvas->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(canvas,&QWidget::customContextMenuRequested,this,[this](const QPoint&){if(toolPosition==2&&!barsHidden)toolsPanel();});
         auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,fn);};
-        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(dock->isVisible()||(layerWindow&&layerWindow->isVisible()))closePanel();else openGallery();});
+        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else openGallery();});
         shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
-    bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible()))){closePanel();return true;}return false;}
+    bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();return true;}return false;}
     void updateSwatch(){if(colorDock){QPixmap p(28,28);p.fill(Qt::transparent);QPainter q(&p);q.setRenderHint(QPainter::Antialiasing);q.setBrush(currentColor);q.setPen(QPen(Qt::white,1.5));q.drawRoundedRect(QRectF(2,2,24,24),5,5);colorDock->setIcon(QIcon(p));colorDock->setIconSize({28,28});}}
     void toolsPanel(){
         if(panelToggle("Ferramentas"))return;auto* w=block("panel");auto* l=col(w,12);auto* g=new QGridLayout;g->setSpacing(6);
-        for(int i=0;i<15;++i){auto* b=new QToolButton;b->setIcon(icon(tools[i].glyph));b->setIconSize({25,25});b->setText(QString::fromUtf8(tools[i].name));b->setToolTip(b->text());b->setToolButtonStyle(columns==1?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);b->setMinimumHeight(34);b->setCheckable(true);b->setChecked(i==activeTool);g->addWidget(b,i/columns,i%columns);connectButton(b,[this,i]{selectTool(i);closePanel();});}
+        for(int i=0;i<15;++i){auto* b=new QToolButton;b->setIcon(icon(tools[i].glyph));b->setIconSize({25,25});b->setText(QString::fromUtf8(tools[i].name));b->setToolTip(b->text());b->setToolButtonStyle(columns==1?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);b->setMinimumHeight(34);b->setCheckable(true);b->setChecked(i==activeTool);g->addWidget(b,i/columns,i%columns);connectButton(b,[this,i]{closePanel();activateTool(i);});}
         l->addLayout(g);l->addStretch();showPanel("Ferramentas",w,columns==1?270:415,Qt::LeftDockWidgetArea);
     }
     void brushPanel(){
@@ -591,7 +622,7 @@ class MainWindow : public QMainWindow {
     void updateLayers(){canvas->update();if(layerWindow&&layerWindow->isVisible()&&refreshLayerPanel)refreshLayerPanel();}
     void layersPanel(bool force=false){
         if(!force&&panelToggle("Camadas"))return;
-        dock->hide();activePanel="Camadas";
+        dock->hide();if(optionWindow)optionWindow->hide();activePanel="Camadas";
         if(!layerWindow){
             layerWindow=new LayerWindow(canvas);
             auto* w=layerWindow;
@@ -609,7 +640,7 @@ class MainWindow : public QMainWindow {
                 auto* b=new QToolButton;b->setObjectName("layerAction");b->setIcon(panelIcon(glyph));b->setIconSize({size-7,size-7});
                 b->setFixedSize(size,size);b->setAccessibleName(title);b->setToolTip(title);b->setCursor(Qt::PointingHandCursor);return b;};
             auto* add=action("Adicionar camada","plus",29);auto* duplicate=action("Duplicar camada","copy",29);
-            auto* camera=action("Importar imagem","camera",29);auto* flipCanvasH=action("Espelhar canvas horizontalmente","flip-horizontal",29);
+            auto* camera=action("Importar imagem","images",29);auto* flipCanvasH=action("Espelhar canvas horizontalmente","flip-horizontal",29);
             auto* flipCanvasV=action("Espelhar canvas verticalmente","flip-vertical",29);
             for(auto* t:{add,duplicate,camera,flipCanvasH,flipCanvasV})previewActions->addWidget(t,1,Qt::AlignCenter);
             body->addWidget(left,1);
@@ -743,13 +774,147 @@ class MainWindow : public QMainWindow {
         auto* tips=new QCheckBox("Mostrar dicas de ferramentas");tips->setChecked(showTips);auto* invert=new QCheckBox("Inverter roda do mouse");invert->setChecked(canvas->invert);auto* undo=new QCheckBox("Mensagens de desfazer/refazer");undo->setChecked(undoMessage);l->addWidget(tips);l->addWidget(invert);l->addWidget(undo);l->addStretch();
         connect(position,&QComboBox::currentIndexChanged,w,[=](int v){toolPosition=v;updateRail();savePrefs();});connect(cols,&QSpinBox::valueChanged,w,[=](int v){columns=v;savePrefs();});connect(tips,&QCheckBox::toggled,w,[=](bool v){showTips=v;updateRail();savePrefs();});connect(invert,&QCheckBox::toggled,w,[=](bool v){canvas->invert=v;savePrefs();});connect(undo,&QCheckBox::toggled,w,[=](bool v){undoMessage=v;savePrefs();});showPanel("Preferências",w,335);
     }
-    QMap<QString,QSet<QString>> auxSettings;
-    void auxPanel(QString name,QStringList options,bool slider=false){
-        if(panelToggle(name))return;auto* w=block("panel");auto* l=col(w,14,10);
-        for(auto& option:options){auto* check=new QCheckBox(option);check->setChecked(auxSettings[name].contains(option));l->addWidget(check);connect(check,&QCheckBox::toggled,w,[=](bool v){if(v)auxSettings[name].insert(option);else auxSettings[name].remove(option);});}
-        if(slider){auto* n=new QSpinBox;n->setRange(0,100);n->setValue(auxSettings[name].contains("Intensidade")?100:0);l->addWidget(n);connect(n,&QSpinBox::valueChanged,w,[=](int v){if(v)auxSettings[name].insert("Intensidade");else auxSettings[name].remove("Intensidade");});}
-        auto* note=label("Ajustes de interface; não processam pixels.","muted");note->setWordWrap(true);l->addWidget(note);l->addStretch();showPanel(name,w,300);
+    // The shell stores editable settings independently of the future raster engine.
+    QMap<QString,QVariant> optionValues;
+    void choice(QFormLayout* f,QString key,QString caption,QStringList values,int initial=0){
+        auto* box=new QComboBox;box->addItems(values);box->setCurrentIndex(std::clamp(optionValues.value(key,initial).toInt(),0,static_cast<int>(values.size())-1));
+        box->setAccessibleName(caption);f->addRow(caption,box);
+        connect(box,&QComboBox::currentIndexChanged,box,[this,key](int v){optionValues[key]=v;});
     }
+    QSpinBox* number(QFormLayout* f,QString key,QString caption,int lo,int hi,int initial,QString unit={}){
+        auto* box=new QSpinBox;box->setRange(lo,hi);box->setSuffix(unit);box->setValue(optionValues.value(key,initial).toInt());box->setAccessibleName(caption);f->addRow(caption,box);
+        connect(box,&QSpinBox::valueChanged,box,[this,key](int v){optionValues[key]=v;});return box;
+    }
+    void flag(QFormLayout* f,QString key,QString caption,bool initial=false){
+        auto* box=new QCheckBox;box->setChecked(optionValues.value(key,initial).toBool());box->setAccessibleName(caption);f->addRow(caption,box);
+        connect(box,&QCheckBox::toggled,box,[this,key](bool v){optionValues[key]=v;});
+    }
+    void colorField(QFormLayout* f,QString key,QString caption,QColor initial=Qt::black){
+        auto* b=button("");auto update=[=]{QColor c=optionValues.value(key,initial).value<QColor>();b->setText(c.name());b->setStyleSheet(QString("background:%1;color:%2;").arg(c.name(),c.lightness()>145?"#172336":"white"));};
+        update();f->addRow(caption,b);connectButton(b,[=]{QColor c=QColorDialog::getColor(optionValues.value(key,initial).value<QColor>(),this,caption);if(c.isValid()){optionValues[key]=c;update();}});
+    }
+    void configPanel(QString name,int width,std::function<void(QFormLayout*,QVBoxLayout*)> populate){
+        if(panelToggle(name))return;auto* w=block("panel");auto* l=col(w,12,8);auto* f=new QFormLayout;f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        l->addLayout(f);populate(f,l);
+        auto* note=label("Ajustes da interface · processamento de imagem ainda não integrado.","muted");note->setWordWrap(true);l->addWidget(note);
+        auto* ok=button("Concluir","check",true);l->addWidget(ok);connectButton(ok,[this]{closePanel();});showPanel(name,w,width);
+    }
+    void selectionPanel(){configPanel("Seleção",350,[this](auto* f,auto* l){
+        choice(f,"selection.mode","Operação",{"Substituir","Adicionar","Subtrair","Interseção"});
+        number(f,"selection.expand","Expandir / contrair",-100,100,0," px");number(f,"selection.feather","Suavização",0,100,0," px");
+        for(const auto& n:QStringList{"Selecionar tudo","Limpar seleção","Inverter seleção","Intervalo de cores","Cortar","Copiar","Colar"}){
+            auto* b=button(n);l->addWidget(b);connectButton(b,[this,n]{notice(n+" · necessita do motor de desenho.");});}
+    });}
+    void stabilizerPanel(){configPanel("Estabilizador",350,[this](auto* f,auto*){
+        number(f,"stroke.stabilize","Estabilização",0,30,0);choice(f,"stroke.mode","Método",{"Durante o traço","Após o traço"});
+        flag(f,"stroke.forceFade","Forçar afinamento");number(f,"stroke.start","Início",0,100,0,"%");number(f,"stroke.end","Fim",0,100,0,"%");
+        choice(f,"stroke.shape","Traçado",{"Livre","Reta","Retângulo","Círculo","Elipse","Polígono","Curva Bézier","Polilinha"});
+    });}
+    void shapePanel(){configPanel("Formas",360,[this](auto* f,auto*){
+        choice(f,"shape.type","Forma",{"Reta","Retângulo","Retângulo arredondado","Círculo","Elipse","Polígono","Seta","Balão","Curva Bézier","Polilinha"});
+        choice(f,"shape.mode","Estilo",{"Contorno","Preenchimento","Ambos"});number(f,"shape.sides","Lados",3,32,5);number(f,"shape.round","Arredondamento",0,100,8,"%");
+        flag(f,"shape.keep","Manter proporção");colorField(f,"shape.fill","Preenchimento",Qt::white);
+    });}
+    void rulerPanel(){configPanel("Régua",365,[this](auto* f,auto*){
+        choice(f,"ruler.type","Tipo",{"Desativada","Reta","Circular","Elíptica","Radial","Espelho","Caleidoscópio","Matriz","Matriz em perspectiva"});
+        number(f,"ruler.angle","Ângulo",-360,360,0,"°");number(f,"ruler.count","Divisões",2,32,6);
+        number(f,"ruler.distance","Intervalo",1,2048,64," px");number(f,"ruler.x","Centro X",-16384,16384,document.width/2," px");number(f,"ruler.y","Centro Y",-16384,16384,document.height/2," px");
+        flag(f,"ruler.snap","Aderir à régua",true);flag(f,"ruler.show","Mostrar guia",true);
+    });}
+    void materialsPanel(){configPanel("Materiais",390,[this](auto* f,auto* l){
+        choice(f,"materials.category","Coleção",{"Favoritos","Texturas","Fundos","Retículas","Padrões","Balões","Formas","Imagens locais"});
+        auto* search=new QLineEdit;search->setPlaceholderText("Buscar material");f->addRow("Pesquisa",search);
+        auto* b=button("Escolher imagem local","images");l->addWidget(b);connectButton(b,[this]{auto path=QFileDialog::getOpenFileName(this,"Escolher imagem",{},"Imagens (*.png *.jpg *.jpeg *.webp *.bmp)");if(!path.isEmpty()){optionValues["materials.local"]=path;notice("Imagem selecionada; importação requer o motor.");}});
+        auto* note=label("Biblioteca de materiais ainda não instalada.","muted");note->setWordWrap(true);l->addWidget(note);
+    });}
+    void transformPanel(){configPanel("Transformar",380,[this](auto* f,auto*){
+        choice(f,"transform.mode","Modo",{"Mover e escalar","Perspectiva","Malha"});
+        choice(f,"transform.target","Alvo",{"Camada selecionada","Todas as camadas"});flag(f,"transform.scale","Escala",true);flag(f,"transform.rotate","Rotação",true);
+        number(f,"transform.x","X",-16384,16384,0," px");number(f,"transform.y","Y",-16384,16384,0," px");number(f,"transform.zoom","Escala",1,1000,100,"%");number(f,"transform.angle","Ângulo",-360,360,0,"°");
+        choice(f,"transform.interp","Interpolação",{"Vizinho próximo","Bilinear","Bicúbica"},2);flag(f,"transform.repeat","Repetir");flag(f,"transform.frame","Mostrar moldura",true);
+        number(f,"transform.meshx","Colunas da malha",2,20,4);number(f,"transform.meshy","Linhas da malha",2,20,4);
+    });}
+    void fillPanel(bool wand){const QString k=wand?"wand.":"bucket.";configPanel(wand?"Varinha mágica":"Balde",365,[this,k,wand](auto* f,auto*){
+        choice(f,k+"target","Referência",{"Camada atual","Todas as camadas","Camada de referência"});
+        choice(f,k+"mode","Modo",wand?QStringList{"Substituir","Adicionar","Subtrair"}:QStringList{"Preencher","Apagar","Preencher região","Apagar região"});
+        number(f,k+"tolerance","Tolerância",0,100,15,"%");number(f,k+"expand","Expansão",-20,100,0," px");number(f,k+"gap","Fechar lacunas",0,100,0," px");
+        flag(f,k+"aa","Suavização",true);flag(f,k+"unpainted","Reconhecer áreas não pintadas");flag(f,k+"continuous","Contínuo",true);
+    });}
+    void lassoPanel(){configPanel("Laço",330,[this](auto* f,auto*){
+        choice(f,"lasso.shape","Forma",{"Livre","Poligonal","Retangular","Elíptica"});choice(f,"lasso.mode","Modo",{"Substituir","Adicionar","Subtrair","Interseção"});flag(f,"lasso.aa","Suavização",true);number(f,"lasso.feather","Suavizar borda",0,100,0," px");
+    });}
+    void strokePanel(QString name,QString k){configPanel(name,330,[this,k](auto* f,auto*){
+        number(f,k+"size","Espessura",1,1000,qRound(sizeBox->value())," px");number(f,k+"strength","Intensidade",0,100,50,"%");choice(f,k+"target","Referência",{"Camada atual","Todas as camadas"});
+    });}
+    void specialPanel(){configPanel("Caneta especial",360,[this](auto* f,auto*){
+        choice(f,"special.type","Tipo",{"Liquificar","Preenchimento com laço","Borracha com laço","Clonagem"});choice(f,"special.liquify","Liquificar",{"Empurrar","Expandir","Contrair","Girar à esquerda","Girar à direita","Reconstruir"});
+        number(f,"special.size","Espessura",1,1000,40," px");number(f,"special.strength","Intensidade",0,100,50,"%");flag(f,"special.aa","Suavização",true);
+    });}
+    void vectorPanel(){configPanel("Vetor",360,[this](auto* f,auto*){
+        choice(f,"vector.mode","Operação",{"Criar traço","Selecionar traço","Editar pontos","Adicionar ponto","Excluir ponto","Dividir traço","Unir traços"});
+        number(f,"vector.width","Espessura",1,1000,3," px");flag(f,"vector.close","Fechar caminho");flag(f,"vector.fill","Preencher");colorField(f,"vector.color","Cor");
+    });}
+    void textPanel(){configPanel("Texto",400,[this](auto* f,auto*){
+        auto* text=new QTextEdit;text->setPlaceholderText("Digite seu texto");text->setPlainText(optionValues.value("text.content").toString());text->setMinimumHeight(75);f->addRow("Texto",text);
+        connect(text,&QTextEdit::textChanged,text,[this,text]{optionValues["text.content"]=text->toPlainText();});
+        auto* font=new QFontComboBox;font->setCurrentFont(QFont(optionValues.value("text.font","Segoe UI").toString()));f->addRow("Fonte",font);connect(font,&QFontComboBox::currentFontChanged,font,[this](const QFont& v){optionValues["text.font"]=v.family();});
+        number(f,"text.size","Tamanho",1,1000,24," px");flag(f,"text.bold","Negrito");flag(f,"text.italic","Itálico");choice(f,"text.align","Alinhamento",{"Esquerda","Centro","Direita"});flag(f,"text.vertical","Vertical");
+        number(f,"text.spacing","Espaçamento",-50,100,0," px");number(f,"text.line","Entrelinhas",0,300,100,"%");colorField(f,"text.color","Cor");colorField(f,"text.outline","Cor do contorno",Qt::white);number(f,"text.border","Contorno",0,50,0," px");
+    });}
+    void framesPanel(){configPanel("Divisor de quadros",400,[this](auto* f,auto*){
+        choice(f,"frames.mode","Operação",{"Adicionar quadro","Dividir quadro","Selecionar / editar","Excluir quadro"});number(f,"frames.marginx","Margem horizontal",0,1000,30," px");number(f,"frames.marginy","Margem vertical",0,1000,30," px");
+        number(f,"frames.gapx","Intervalo horizontal",0,1000,20," px");number(f,"frames.gapy","Intervalo vertical",0,1000,40," px");number(f,"frames.stroke","Espessura da borda",0,100,4," px");colorField(f,"frames.border","Cor da borda");colorField(f,"frames.fill","Preenchimento",Qt::white);number(f,"frames.alpha","Opacidade do preenchimento",0,100,0,"%");
+    });}
+    void eyedropperPanel(){configPanel("Conta-gotas",310,[this](auto* f,auto*){
+        choice(f,"eyedropper.source","Amostragem",{"Todas as camadas","Camada atual"});flag(f,"eyedropper.alpha","Capturar opacidade",true);flag(f,"eyedropper.return","Voltar ao pincel",true);
+    });}
+    void canvasPanel(){configPanel("Tela",390,[this](auto* f,auto*){
+        choice(f,"canvas.operation","Operação",{"Alterar tamanho da tela","Redimensionar imagem","Recortar","Girar","Espelhar","Modo de cor"});
+        auto* width=number(f,"canvas.width","Largura",1,16384,document.width," px");auto* height=number(f,"canvas.height","Altura",1,16384,document.height," px");
+        flag(f,"canvas.ratio","Manter proporção",true);const double ratio=static_cast<double>(document.width)/std::max(1,document.height);
+        connect(width,&QSpinBox::valueChanged,height,[=](int v){if(optionValues.value("canvas.ratio",true).toBool()){QSignalBlocker b(height);height->setValue(qRound(v/ratio));optionValues["canvas.height"]=height->value();}});
+        connect(height,&QSpinBox::valueChanged,width,[=](int v){if(optionValues.value("canvas.ratio",true).toBool()){QSignalBlocker b(width);width->setValue(qRound(v*ratio));optionValues["canvas.width"]=width->value();}});
+        choice(f,"canvas.origin","Âncora",{"Superior esquerda","Superior centro","Superior direita","Centro esquerda","Centro","Centro direita","Inferior esquerda","Inferior centro","Inferior direita"},4);number(f,"canvas.dpi","Resolução",1,1200,300," DPI");choice(f,"canvas.angle","Rotação",{"90° direita","90° esquerda","180°"});choice(f,"canvas.flip","Espelhar",{"Horizontal","Vertical"});choice(f,"canvas.color","Modo de cor",{"RGB","CMYK","Escala de cinza"});
+    });}
+    void filterPanel(){
+        if(panelToggle("Efeitos e filtros"))return;
+        auto* w=block("panel");auto* l=col(w,10,8);auto* category=new QComboBox;
+        const QVector<QPair<QString,QStringList>> catalog={
+            {"Cor",{"Brilho e contraste","Curvas de tom","Matiz, saturação e luminosidade","Equilíbrio de cores","Extrair linhas","Detectar contorno manuscrito","Detectar bordas","Alterar cor do desenho","Monocromático","Escala de cinza","Preto e branco","Posterizar","Inverter cores","Mapa de degradê","Níveis","Substituir cor"}},
+            {"Desfoque",{"Gaussiano","Zoom","Movimento","Rotação","Lente","Mosaico","Nitidez","Vidro fosco"}},
+            {"Estilo",{"Contorno duplo","Vitral","Borda molhada","Brilho interno","Chanfro interno","Chanfro externo","Relevo","Alto-relevo","Alto-relevo HQ","Gota","Contorno externo","Brilho externo","Cetim","Sombra projetada","Extrusão","Raios de luz"}},
+            {"Desenho",{"Degradê linear","Degradê circular","Degradê radial","Linhas radiais","Linhas de velocidade","Nuvens","Código QR"}},
+            {"Inteligentes",{"Aquarela","Remover fundo"}},
+            {"Artístico",{"Fundo de animação","Fundo de quadrinho","Desvio cromático","Glitch","Ruído","Jogo retrô","Cromado","Bloom","Filtro de estrelas","Translúcido"}},
+            {"Pixelização",{"Cristais","Hexagonal","Quadrada","Triangular","Pontilhismo","Pontos hexagonais","Pontos quadrados"}},
+            {"Transformação",{"Expansão","Olho de peixe","Esférico","Ondas","Ondulação","Redemoinho","Coordenadas polares"}},
+            {"Molduras",{"Tabela","Moldura desfocada"}},{"Animação",{"Chuva"}}
+        };
+        for(const auto& c:catalog)category->addItem(c.first);category->setCurrentIndex(std::clamp(optionValues.value("filter.category",0).toInt(),0,static_cast<int>(catalog.size())-1));l->addWidget(category);
+        auto* body=row(nullptr,0,8);auto* list=new QListWidget;list->setMinimumWidth(180);list->setMinimumHeight(240);body->addWidget(list,1);auto* params=block("panel");auto* pl=col(params,4,7);auto* form=new QFormLayout;pl->addWidget(label("Parâmetros","section"));pl->addLayout(form);pl->addStretch();body->addWidget(params,1);l->addLayout(body,1);
+        auto refresh=[=](int i){QSignalBlocker guard(list);list->clear();list->addItems(catalog[i].second);list->setCurrentRow(-1);};
+        auto update=[=](int index){while(form->rowCount())form->removeRow(0);if(index<0)return;const int c=category->currentIndex();const QString n=list->item(index)->text();const QString k="filter."+catalog[c].first+"."+n+".";
+            if(n=="Brilho e contraste"){number(form,k+"brightness","Brilho",-100,100,0);number(form,k+"contrast","Contraste",-100,100,0);}
+            else if(n=="Matiz, saturação e luminosidade"){number(form,k+"hue","Matiz",-180,180,0,"°");number(form,k+"sat","Saturação",-100,100,0);number(form,k+"light","Luminosidade",-100,100,0);}
+            else if(n=="Tabela"){number(form,k+"cols","Colunas",1,50,2);number(form,k+"rows","Linhas",1,50,2);number(form,k+"line","Borda",0,100,3," px");number(form,k+"gap","Espaço",0,500,10," px");number(form,k+"margin","Margem",0,500,10," px");}
+            else if(n=="Gaussiano"||n=="Mosaico"){number(form,k+"radius",n=="Mosaico"?"Tamanho":"Raio",1,100,8," px");}
+            else if(n=="Sombra projetada"){number(form,k+"radius","Raio",0,100,8," px");number(form,k+"distance","Distância",0,100,8," px");number(form,k+"angle","Ângulo",-180,180,45,"°");colorField(form,k+"color","Cor");number(form,k+"alpha","Opacidade",0,100,75,"%");}
+            else {auto* state=label("Parâmetros específicos pendentes de integração.","muted");state->setWordWrap(true);form->addRow(state);}
+        };
+        connect(category,&QComboBox::currentIndexChanged,w,[=](int v){optionValues["filter.category"]=v;refresh(v);list->setCurrentRow(0);});
+        connect(list,&QListWidget::currentRowChanged,w,update);refresh(category->currentIndex());list->setCurrentRow(0);
+        auto* note=label("Catálogo de efeitos. Nesta fase, não há aplicação nem prévia de pixels.","muted");note->setWordWrap(true);l->addWidget(note);
+        auto* ok=button("Concluir","check",true);l->addWidget(ok);connectButton(ok,[this]{closePanel();});showPanel("Efeitos e filtros",w,620);
+    }
+    void activateTool(int i){
+        selectTool(i);
+        switch(i){
+        case 0:transformPanel();break;case 1:fillPanel(true);break;case 2:lassoPanel();break;case 3:filterPanel();break;
+        case 4:case 5:closePanel();break;case 6:strokePanel("Borrar","smudge.");break;case 7:strokePanel("Desfoque","blur.");break;
+        case 8:specialPanel();break;case 9:fillPanel(false);break;case 10:vectorPanel();break;case 11:textPanel();break;case 12:framesPanel();break;case 13:eyedropperPanel();break;case 14:canvasPanel();break;
+        }
+    }
+
 public:
     MainWindow(){
         setWindowTitle("Paint Interface");resize(1280,820);setMinimumSize(875,710);setDockOptions(QMainWindow::AllowNestedDocks|QMainWindow::AnimatedDocks);statusBar()->setSizeGripEnabled(true);
@@ -768,7 +933,13 @@ public:
         QApplication::processEvents();QDir().mkpath(path);
         if(!grab().save(QDir(path).filePath("Editor.png")))return false;
         layersPanel();QApplication::processEvents();
-        return grab().save(QDir(path).filePath("Editor-Camadas.png"));
+        if(!grab().save(QDir(path).filePath("Editor-Camadas.png")))return false;
+        for(auto spec:QVector<QPair<int,QString>>{{3,"Editor-Efeitos.png"},{12,"Editor-Quadros.png"},{14,"Editor-Tela.png"},{11,"Editor-Texto.png"}}){
+            closePanel();activateTool(spec.first);QApplication::processEvents();
+            if(!grab().save(QDir(path).filePath(spec.second)))return false;
+        }
+        closePanel();rulerPanel();QApplication::processEvents();
+        return grab().save(QDir(path).filePath("Editor-Regua.png"));
     }
     // Smoke checks for CI: exercise the real screen construction and panel layout.
     bool smoke(){
@@ -794,8 +965,13 @@ public:
         if(!barsHidden||quickTools->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
         hideDock->click();QApplication::processEvents();
         if(barsHidden||!quickTools->isVisible()||!sizeControls->isVisible())return false;
-        for(auto f:{&MainWindow::brushPanel,&MainWindow::colorPanel,&MainWindow::viewPanel,&MainWindow::settingsPanel,&MainWindow::toolsPanel}){(this->*f)();QApplication::processEvents();if(!dock->isVisible())return false;}
-        layersPanel();QApplication::processEvents();
+        for(auto f:{&MainWindow::brushPanel,&MainWindow::colorPanel,&MainWindow::viewPanel,&MainWindow::settingsPanel,&MainWindow::toolsPanel}){(this->*f)();QApplication::processEvents();if(!optionWindow||!optionWindow->isVisible()||dock->isVisible()||optionWindow->parentWidget()!=canvas)return false;}
+        for(int i:{0,1,2,3,6,7,8,9,10,11,12,13,14}){
+            closePanel();activateTool(i);QApplication::processEvents();
+            if(!optionWindow||!optionWindow->isVisible()||activeTool!=i)return false;
+        }
+        closePanel();rulerPanel();if(activePanel!="Régua"||!optionWindow->isVisible())return false;
+        closePanel();layersPanel();QApplication::processEvents();
         if(!layerWindow||!layerWindow->isVisible()||dock->isVisible()||layerWindow->parentWidget()!=canvas)return false;
         document.add();layersPanel(true);QApplication::processEvents();if(document.layers.size()!=2)return false;
         layersPanel();if(layerWindow->isVisible())return false;layersPanel();if(!layerWindow->isVisible())return false;
@@ -838,10 +1014,10 @@ int main(int argc,char** argv){
       #bottomDock QToolButton:hover { background:rgba(255,255,255,26); border-radius:6px; }
       #bottomDock QToolButton:pressed { background:rgba(255,255,255,44); border-radius:6px; }
       #sizeControls QToolButton:hover { background:rgba(36,50,69,20); border-radius:4px; }
-      #sizeControls #compactValue { color:#243245; background:rgba(247,249,252,150); border:1px solid rgba(36,50,69,75); border-radius:3px; padding:0; font-size:14px; }
-      #sizeControls #compactValue:focus { background:#f1f4f8; border:0; }
+      #sizeControls #compactValue, #sizeControls #compactValue QLineEdit { color:#243245; background:transparent; border:0; padding:0; font-size:14px; }
+      #sizeControls #compactValue:focus, #sizeControls #compactValue QLineEdit:focus { background:transparent; border:0; }
       #sizeControls QSlider { background:transparent; }
-      #sizeControls QSlider::groove:horizontal { height:5px; border-radius:2px; background:#8995a4; }
+      #sizeControls QSlider::groove:horizontal { height:6px; border-radius:3px; background:#8995a4; }
       #sizeControls QSlider::sub-page:horizontal { border-radius:2px; background:#344154; }
       #sizeControls QSlider::handle:horizontal { width:13px; margin:-4px 0; border:1px solid #f5f7fa; border-radius:6px; background:#344154; }
       #heading { font-size:17px; font-weight:600; background:transparent; }
@@ -872,7 +1048,9 @@ int main(int argc,char** argv){
       #brushLibrary,#brushList { background:#f2f5f8; color:#172336; border-radius:7px; }
       #brushList::item:selected { background:#ffd9cf; color:#172336; }
       #layerCell { background:transparent; }
-      #layerWindow { background:rgba(16,24,39,209); border-radius:10px; border:1px solid rgba(255,255,255,30); }
+      #layerWindow, #optionWindow { background:rgba(16,24,39,209); border-radius:10px; border:1px solid rgba(255,255,255,30); }
+      #optionScroll { background:transparent; border:0; }
+      #optionWindow #panel, #optionWindow QLabel { background:transparent; }
       #layerHeader, #layerClear, #layerRow, #layerWindow QLabel { background:transparent; }
       #layerTitle { font-size:14px; font-weight:600; }
       #layerHandle { background:#8794a5; border-radius:1px; }
