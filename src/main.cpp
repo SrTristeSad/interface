@@ -326,9 +326,166 @@ QImage selectionDistance(const QImage& input,double radius,double soften){
     }}
     return result;
 }
+enum NormalRuler {RulerOff,RulerStraight,RulerCircle,RulerEllipse,RulerRadial};
+enum SymmetryRuler {SymmetryOff,SymmetryMirror,SymmetryKaleidoscope,SymmetryRotation,SymmetryArray,SymmetryPerspective};
+struct RulerGuide {
+    QPointF center{0,0};
+    double angle=0,rx=120,ry=80;
+    QVector<QPointF> warp={QPointF(),QPointF(),QPointF(),QPointF()};
+};
+struct RulerState {
+    int normal=RulerOff,symmetry=SymmetryOff;
+    QMap<int,QVector<RulerGuide>> guides;
+    QMap<int,int> selected;
+    QMap<int,RulerGuide> symmetryGuides;
+    QMap<int,int> divisions;
+    QMap<int,double> phases;
+    int arrayX=3,arrayY=3,perspectiveX=3,perspectiveY=3,perspectiveZ=3,perspectivePoints=2,perspectiveFace=0;
+    bool arrayLocked=false,perspectiveLocked=false;
+    QColor normalColor=QColor("#d94747"),symmetryColor=QColor("#368ecb");
+    RulerGuide* activeNormal(){
+        auto it=guides.find(normal);if(normal==RulerOff||it==guides.end()||it->isEmpty())return nullptr;
+        return &(*it)[std::clamp(selected.value(normal,0),0,int(it->size())-1)];
+    }
+    void selectNormal(int type){
+        normal=type;if(type!=RulerOff&&guides.value(type).isEmpty())addNormal(type);
+    }
+    void addNormal(int type){
+        if(type==RulerOff)return;auto& list=guides[type];if(list.size()>=32)return;
+        RulerGuide g;if(!list.isEmpty())g.center=list.last().center+QPointF(40,40);
+        list.append(g);selected[type]=int(list.size())-1;normal=type;
+    }
+    void deleteNormal(){
+        if(!activeNormal())return;auto& list=guides[normal];const int index=std::clamp(selected.value(normal,0),0,int(list.size())-1);
+        list.removeAt(index);if(list.isEmpty()){selected.remove(normal);normal=RulerOff;}else selected[normal]=std::min(index,int(list.size())-1);
+    }
+    RulerGuide& symGuide(){return symmetryGuides[symmetry];}
+    bool symLocked()const{return symmetry==SymmetryArray?arrayLocked:symmetry==SymmetryPerspective?perspectiveLocked:false;}
+};
 class Canvas : public QWidget {
 public:
     paint::Document* doc=nullptr;
+    RulerState rulers;
+    // UI-only guide handles: center, rotation, width/radius and height.
+    int rulerHandle=-1;bool draggingSymmetry=false,rulersSuppressed=false;
+    QPointF rulerDragStart;RulerGuide rulerInitial;
+    QPointF rulerVector(double degrees,double length)const{const auto a=qDegreesToRadians(degrees);return QPointF(std::cos(a)*length,std::sin(a)*length);}
+    QPolygonF rulerCorners(const RulerGuide& g,int type)const{
+        const double x=g.rx,y=g.ry;QPolygonF points;
+        points<<QPointF(-x,-y)<<QPointF(x,-y)<<QPointF(x,y)<<QPointF(-x,y);
+        if(type==SymmetryPerspective){
+            if(rulers.perspectivePoints>=2){points[1].ry()+=y*.30;points[2].ry()-=y*.30;}
+            if(rulers.perspectivePoints==3){points[0].rx()+=x*.18;points[1].rx()-=x*.18;}
+            if(rulers.perspectiveFace==1){points[0].rx()+=x*.30;points[3].rx()+=x*.30;points[1].rx()-=x*.10;points[2].rx()-=x*.10;}
+            if(rulers.perspectiveFace==2){points[0].ry()+=y*.28;points[1].ry()+=y*.28;}
+        }
+        for(int i=0;i<4;++i)points[i]+=QPointF(g.warp[i].x()*x,g.warp[i].y()*y);
+        return points;
+    }
+    QVector<QPointF> rulerHandles(const RulerGuide& g,int type,bool sym)const{
+        const auto v=[&](double a,double len){return g.center+rulerVector(a,len);};const double gap=38/viewScale();
+        if(!sym){
+            if(type==RulerStraight)return {g.center,v(g.angle,gap)};
+            if(type==RulerCircle)return {g.center,v(g.angle,g.rx)};
+            if(type==RulerEllipse)return {g.center,v(g.angle,g.rx),v(g.angle+90,g.ry),v(g.angle,g.rx+gap)};
+            return {g.center};
+        }
+        if(type==SymmetryArray||type==SymmetryPerspective){
+            QVector<QPointF> result={g.center,v(g.angle,g.rx),v(g.angle+90,g.ry),v(g.angle,g.rx+gap)};
+            QTransform rotation;rotation.rotate(g.angle);for(const auto& corner:rulerCorners(g,type))result.append(g.center+rotation.map(corner));return result;
+        }
+        return {g.center};
+    }
+    bool hitRulerHandle(QPointF point,bool begin){
+        if(!doc||rulersSuppressed||trimActive||gridAdjust||colorRangeActive||pasteActive||lassoSelecting||wandSelecting||textEditing||frameEditing||eyedropperActive)return false;
+        auto match=[&](RulerGuide& g,int type,bool sym){
+            const auto handles=rulerHandles(g,type,sym);
+            for(int i=0;i<handles.size();++i)if(QLineF(point,handles[i]).length()<=10/viewScale()){
+                if(begin){rulerHandle=i;draggingSymmetry=sym;rulerDragStart=point;rulerInitial=g;setCursor(Qt::ClosedHandCursor);}
+                return true;
+            }return false;
+        };
+        if(auto* g=rulers.activeNormal())if(match(*g,rulers.normal,false))return true;
+        if(rulers.symmetry!=SymmetryOff&&!rulers.symLocked())return match(rulers.symGuide(),rulers.symmetry,true);
+        return false;
+    }
+    void moveRulerHandle(QPointF point){
+        if(rulerHandle<0)return;auto* g=draggingSymmetry?&rulers.symGuide():rulers.activeNormal();if(!g)return;
+        if(rulerHandle==0)g->center=rulerInitial.center+point-rulerDragStart;
+        else if(draggingSymmetry&&rulerHandle>=4){
+            const int index=rulerHandle-4;if(index>=g->warp.size())return;
+            QTransform rotation;rotation.rotate(-g->angle);const auto delta=rotation.map(point-rulerDragStart);
+            const auto old=g->warp[index];
+            const auto candidate=rulerInitial.warp[index]+QPointF(delta.x()/g->rx,delta.y()/g->ry);
+            g->warp[index]=QPointF(std::clamp(candidate.x(),-4.0,4.0),std::clamp(candidate.y(),-4.0,4.0));
+            const auto corners=rulerCorners(*g,rulers.symmetry);bool valid=true;int sign=0;
+            for(int i=0;i<4;++i){const auto a=corners[(i+1)%4]-corners[i],b=corners[(i+2)%4]-corners[(i+1)%4];const double cross=a.x()*b.y()-a.y()*b.x();if(std::abs(cross)<1){valid=false;break;}const int next=cross>0?1:-1;if(sign&&sign!=next){valid=false;break;}sign=next;}
+            if(!valid)g->warp[index]=old;
+        }
+        else if((!draggingSymmetry&&rulers.normal==RulerStraight)||rulerHandle==3){
+            const auto d=point-g->center;g->angle=qRadiansToDegrees(std::atan2(d.y(),d.x()));
+        }else{
+            const QPointF d=point-g->center;const QPointF unit=rulerVector(g->angle+(rulerHandle==2?90:0),1);
+            const double extent=!draggingSymmetry&&rulers.normal==RulerCircle?std::hypot(d.x(),d.y()):std::abs(QPointF::dotProduct(d,unit));
+            const double size=std::clamp(extent,1.0,32768.0);
+            if(rulerHandle==2)g->ry=size;else g->rx=size;
+        }update();
+    }
+    void drawRulerHandles(QPainter& p,const RulerGuide& g,int type,bool sym,QColor color){
+        const auto points=rulerHandles(g,type,sym);const double d=4.5/viewScale();QPen pen(color,1.5);pen.setCosmetic(true);
+        p.setPen(pen);p.setBrush(Qt::white);for(const auto& point:points)p.drawEllipse(point,d,d);
+        p.drawLine(g.center-QPointF(d,0),g.center+QPointF(d,0));p.drawLine(g.center-QPointF(0,d),g.center+QPointF(0,d));
+    }
+    void paintRulerGuides(QPainter& p,const QRectF& r){
+        if(!doc||rulersSuppressed)return;p.save();p.setClipRect(r);p.setBrush(Qt::NoBrush);
+        const double span=std::hypot(r.width(),r.height())*2;
+        auto pen=[&](QColor color,double opacity=1.0){color.setAlphaF(color.alphaF()*opacity);QPen q(color,1.1);q.setCosmetic(true);p.setPen(q);};
+        if(rulers.normal!=RulerOff){
+            auto* selected=rulers.activeNormal();auto& list=rulers.guides[rulers.normal];
+            for(auto& g:list){
+                pen(rulers.normalColor,&g==selected?.85:.3);p.save();p.translate(g.center);p.rotate(g.angle);
+                if(rulers.normal==RulerStraight){
+                    const double spacing=std::max(14/viewScale(),std::min(r.width(),r.height())/16);
+                    const int count=std::min(120,int(span/spacing)+1);
+                    for(int i=-count;i<=count;++i)p.drawLine(QPointF(-span,i*spacing),QPointF(span,i*spacing));
+                }else if(rulers.normal==RulerCircle)p.drawEllipse(QPointF(),g.rx,g.rx);
+                else if(rulers.normal==RulerEllipse)p.drawEllipse(QPointF(),g.rx,g.ry);
+                else for(int i=0;i<24;++i)p.drawLine(QPointF(),rulerVector(i*15,span));
+                p.restore();
+            }
+            if(selected)drawRulerHandles(p,*selected,rulers.normal,false,rulers.normalColor);
+        }
+        if(rulers.symmetry!=SymmetryOff){
+            auto& g=rulers.symGuide();const int type=rulers.symmetry;
+            const double phase=rulers.phases.value(type,0);
+            pen(rulers.symmetryColor,.82);p.save();p.translate(g.center);p.rotate(g.angle);
+            if(type==SymmetryMirror){const auto v=rulerVector(90+phase*3.6,span);p.drawLine(-v,v);}
+            else if(type==SymmetryKaleidoscope||type==SymmetryRotation){
+                const int n=std::clamp(rulers.divisions.value(type,6),2,100);
+                for(int i=0;i<n;++i)p.drawLine(QPointF(),rulerVector((i+phase/100.0)*360/n,span));
+            }else{
+                const bool perspective=type==SymmetryPerspective;
+                const int nx=perspective?rulers.perspectiveX:rulers.arrayX,ny=perspective?rulers.perspectiveZ:rulers.arrayY;
+                const double x=g.rx,y=g.ry;
+                const auto mix=[](QPointF a,QPointF b,double t){return a+(b-a)*t;};
+                const auto corners=rulerCorners(g,type);const QPointF a=corners[0],b=corners[1],c=corners[2],d=corners[3];
+                const double offset=perspective?std::clamp(phase/100.0,-1.0,1.0):0.0;
+                for(int i=0;i<=nx;++i)p.drawLine(mix(a,b,double(i)/nx),mix(d,c,double(i)/nx));
+                for(int i=0;i<=ny;++i)p.drawLine(mix(a,d,double(i)/ny),mix(b,c,double(i)/ny));
+                if(perspective){
+                    const QPointF dep(x*.42,-y*.45);const int nz=std::max(1,rulers.perspectiveY);
+                    for(int i=0;i<=nz;++i){const auto delta=dep*(double(i)/nz);p.drawLine(b+delta,c+delta);}
+                    p.drawLine(b,b+dep);p.drawLine(c,c+dep);p.drawLine(a,a+dep);p.drawLine(a+dep,b+dep);
+                }
+                if(rulers.symLocked()||perspective){
+                    QPolygonF cell;const double t=std::clamp(offset+.5*(1.0-1.0/nx),0.0,1.0-1.0/nx);
+                    cell<<mix(a,b,t)<<mix(a,b,std::min(1.0,t+1.0/nx))<<mix(mix(a,d,1.0/ny),mix(b,c,1.0/ny),std::min(1.0,t+1.0/nx))<<mix(mix(a,d,1.0/ny),mix(b,c,1.0/ny),t);
+                    p.setBrush(QColor(255,158,68,36));QPen cellPen(QColor("#e68d42"),2);cellPen.setCosmetic(true);p.setPen(cellPen);p.drawPolygon(cell);
+                }
+            }
+            p.restore();if(!rulers.symLocked())drawRulerHandles(p,g,type,true,rulers.symmetryColor);
+        }p.restore();
+    }
     QImage sourceImage; // Session-only imported image, not a painting engine.
     QImage selectionMask,selectionOverlay,selectionDraft;
     bool selectionDraftActive=false,showSelectionDraft=true,lassoSelecting=false,lassoDragging=false,wandSelecting=false;
@@ -621,7 +778,7 @@ public:
             QPen pen(QColor("#324960"),1.5);pen.setCosmetic(true);p.setPen(pen);p.drawEllipse(center,radius,radius);
             const qreal cross=6/scale; p.drawLine(center-QPointF(cross,0),center+QPointF(cross,0));p.drawLine(center-QPointF(0,cross),center+QPointF(0,cross));
         }
-        p.restore();QPen border(QColor("#9da7b6"));border.setCosmetic(true);p.setPen(border);p.setBrush(Qt::NoBrush);p.drawRect(r);
+        p.restore();paintRulerGuides(p,r);QPen border(QColor("#9da7b6"));border.setCosmetic(true);p.setPen(border);p.setBrush(Qt::NoBrush);p.drawRect(r);
         if(lassoDragging&&!lassoPoints.isEmpty()){
             QPen pen(QColor("#537ca6"),1.6,Qt::DashLine);pen.setCosmetic(true);p.setPen(pen);p.setBrush(Qt::NoBrush);p.drawPolyline(lassoPoints);
         }
@@ -681,6 +838,7 @@ public:
     void mousePressEvent(QMouseEvent* e) override {
         setFocus();
         if(e->button()==Qt::MiddleButton||(space&&e->button()==Qt::LeftButton)){drag=true;start=e->position();setCursor(Qt::ClosedHandCursor);}
+        else if(e->button()==Qt::LeftButton&&hitRulerHandle(canvasPoint(e->position()),true)){e->accept();}
         else if(colorRangeActive&&e->button()==Qt::LeftButton){
             const auto point=canvasPoint(e->position());if(artworkRect().contains(point)){
                 colorPointDrag=colorPointSlot;for(auto it=colorPoints.cbegin();it!=colorPoints.cend();++it)if(QLineF(point,it.value()).length()<12/viewScale()){colorPointDrag=it.key();break;}
@@ -749,6 +907,7 @@ public:
         if(eyedropperHold.isActive()&&QLineF(eyedropperPress,e->position()).length()>6)eyedropperHold.stop();
         if(eyedropperDragging){updateEyedropper(e->position());e->accept();return;}
         if(drag){pan+=e->position()-start;start=e->position();update();}
+        else if(rulerHandle>=0){moveRulerHandle(canvasPoint(e->position()));e->accept();}
         else if(colorRangeActive&&colorPointDrag>=0){const auto point=canvasPoint(e->position());if(artworkRect().contains(point)){colorPoints[colorPointDrag]=point;if(colorPointsChanged)colorPointsChanged();update();}}
         else if(pasteActive&&pasteDragging){pasteCenter=pasteInitial+canvasPoint(e->position())-pasteStart;update();}
         else if(lassoDragging){const auto point=canvasPoint(e->position());if(QLineF(lassoPoints.last(),point).length()>1/viewScale())lassoPoints<<point;update();}
@@ -776,6 +935,7 @@ public:
     void mouseDoubleClickEvent(QMouseEvent* e) override {if(textEditing&&activeText()&&e->button()==Qt::LeftButton){if(textSelected)textSelected(selectedText);e->accept();}else QWidget::mouseDoubleClickEvent(e);}
     void mouseReleaseEvent(QMouseEvent* e) override {
         eyedropperHold.stop();
+        if(rulerHandle>=0&&e->button()==Qt::LeftButton){moveRulerHandle(canvasPoint(e->position()));rulerHandle=-1;unsetCursor();e->accept();return;}
         if(colorRangeActive&&colorPointDrag>=0){colorPointDrag=-1;e->accept();return;}
         if(pasteActive&&pasteDragging){pasteDragging=false;e->accept();return;}
         if(lassoDragging&&e->button()==Qt::LeftButton){lassoPoints<<canvasPoint(e->position());finishLasso();e->accept();return;}
@@ -789,14 +949,14 @@ public:
         }
         drag=false;copyDragging=false;textDragMode=0;if(space)setCursor(Qt::OpenHandCursor);else unsetCursor();
     }
-    void focusOutEvent(QFocusEvent* e) override {cancelEyedropper();colorPointDrag=-1;pasteDragging=false;lassoDragging=false;lassoPoints.clear();gridOriginDragging=false;trimDrag=-1;space=false;drag=false;copyDragging=false;textDragMode=0;frameDragging=false;frameHandle=frameVertex=-1;unsetCursor();QWidget::focusOutEvent(e);}
+    void focusOutEvent(QFocusEvent* e) override {rulerHandle=-1;cancelEyedropper();colorPointDrag=-1;pasteDragging=false;lassoDragging=false;lassoPoints.clear();gridOriginDragging=false;trimDrag=-1;space=false;drag=false;copyDragging=false;textDragMode=0;frameDragging=false;frameHandle=frameVertex=-1;unsetCursor();QWidget::focusOutEvent(e);}
 };
 
 class MainWindow : public QMainWindow {
     paint::Gallery gallery; paint::Document document;
     QMap<int,QImage> importedImages;
     QMap<int,int> canvasColorModes,canvasDpi;
-    QMap<int,ViewDraft> viewDrafts;QMap<int,QImage> selectionsByArt;QImage selectionClipboard;QPointF selectionClipboardCenter;
+    QMap<int,RulerState> rulerDraftsByArt;QMap<int,ViewDraft> viewDrafts;QMap<int,QImage> selectionsByArt;QImage selectionClipboard;QPointF selectionClipboardCenter;
     Canvas* referenceCanvas=nullptr;paint::Document referenceDocument;
     QVector<QImage> referenceImages;int referenceIndex=0;bool referenceImageMode=false,referenceWanted=false;
     QPushButton *referenceModeButton=nullptr,*referenceImportButton=nullptr,*referencePrev=nullptr,*referenceNext=nullptr,*referenceMenu=nullptr;
@@ -842,7 +1002,7 @@ class MainWindow : public QMainWindow {
         if(activePanel=="Conta-gotas"){canvas->cancelEyedropper();if(eyedropperLayerTarget)eyedropperLayerTarget->hide();}
         dock->hide();if(layerWindow)layerWindow->hide();if(optionWindow)optionWindow->hide();activePanel.clear();
         if(filterMode){
-            filterMode=false;canvas->lassoSelecting=activeTool==2;canvas->wandSelecting=activeTool==1;canvas->brushQuickEyedropper=activeTool==4;canvas->eyedropperActive=activeTool==13;
+            filterMode=false;canvas->rulersSuppressed=false;canvas->update();canvas->lassoSelecting=activeTool==2;canvas->wandSelecting=activeTool==1;canvas->brushQuickEyedropper=activeTool==4;canvas->eyedropperActive=activeTool==13;
             if(!keepFilterOptions){
                 for(auto it=optionValues.begin();it!=optionValues.end();){
                     if(it.key().startsWith("filter."))it=optionValues.erase(it);else ++it;
@@ -863,6 +1023,8 @@ class MainWindow : public QMainWindow {
         if(activePanel!="Texto"&&activePanel!="Divisor de quadros"&&activePanel!="Conta-gotas"&&activePanel!="Laço"&&activePanel!="Varinha mágica"&&!(canvas&&(canvas->trimActive||canvas->gridAdjust||canvas->colorRangeActive||canvas->pasteActive))&&optionWindow&&optionWindow->isVisible()&&watched==canvas&&
            (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
            !QApplication::activePopupWidget()&&!QApplication::activeModalWidget()){
+            const bool rulerHandle=activePanel=="Régua"&&e->type()==QEvent::MouseButtonPress&&canvas->hitRulerHandle(canvas->canvasPoint(static_cast<QMouseEvent*>(e)->position()),false);
+            if(rulerHandle)return QMainWindow::eventFilter(watched,e);
             const bool quickSample=e->type()==QEvent::MouseButtonPress&&activeTool==4&&quickEyedropper&&static_cast<QMouseEvent*>(e)->button()==Qt::RightButton;
             closePanel();if(!quickSample){e->accept();return true;}
         }
@@ -1071,9 +1233,9 @@ class MainWindow : public QMainWindow {
         dialog->resize(600,358);dialog->move(mapToGlobal(rect().center())-dialog->rect().center());dialog->open();
     }
     void openDocument(int id){
-        if(currentArtwork>0&&canvas){viewDrafts[currentArtwork]=canvas->viewDraft();selectionsByArt[currentArtwork]=canvas->selectionMask;textDraftsByArt[currentArtwork]=canvas->textDrafts;frameDraftsByArt[currentArtwork]=canvas->frameDrafts;}
+        if(currentArtwork>0&&canvas){viewDrafts[currentArtwork]=canvas->viewDraft();selectionsByArt[currentArtwork]=canvas->selectionMask;textDraftsByArt[currentArtwork]=canvas->textDrafts;frameDraftsByArt[currentArtwork]=canvas->frameDrafts;rulerDraftsByArt[currentArtwork]=canvas->rulers;}
         auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
-        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=document.active;canvas->copyOrigin={.5,.5};canvas->textDrafts=textDraftsByArt.value(id);canvas->selectedText=-1;canvas->frameDrafts=frameDraftsByArt.value(id);canvas->frameSelected.clear();optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();canvas->reset();canvas->restoreView(viewDrafts.value(id));canvas->setSelection(selectionsByArt.value(id));refreshReference();setReferenceVisible(referenceWanted);
+        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->rulers=rulerDraftsByArt.value(id);canvas->rulerHandle=-1;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=document.active;canvas->copyOrigin={.5,.5};canvas->textDrafts=textDraftsByArt.value(id);canvas->selectedText=-1;canvas->frameDrafts=frameDraftsByArt.value(id);canvas->frameSelected.clear();optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();canvas->reset();canvas->restoreView(viewDrafts.value(id));canvas->setSelection(selectionsByArt.value(id));refreshReference();setReferenceVisible(referenceWanted);
         updateLayers();canvas->setFocus();
     }
     void updateQuickToggle(){
@@ -1982,6 +2144,7 @@ class MainWindow : public QMainWindow {
             if(i==5){p.setPen(QPen(QColor("#ff806c"),1.6,Qt::DashLine));line(0,-29,0,29);p.setPen(QPen(QColor("#dce7f5"),2));QPolygonF a,b;a<<QPointF(-8,-22)<<QPointF(-34,18)<<QPointF(-8,12);b<<QPointF(8,-22)<<QPointF(34,18)<<QPointF(8,12);p.drawPolygon(a);p.drawPolygon(b);}
             if(i==7){for(int x=-36;x<=36;x+=12)line(x,-27,x,27);for(int y=-27;y<=27;y+=9)line(-36,y,36,y);}
             if(i==8){for(int x=-48;x<=48;x+=12)line(0,-24,x,28);for(int y=-12;y<30;y+=8)line(-(y+26)*.9,y,(y+26)*.9,y);}
+            if(i==9){for(int j=0;j<6;++j){qreal a=j*6.283185/6;line(0,0,31*cos(a),31*sin(a));}p.drawArc(QRectF(-27,-27,54,54),30*16,285*16);line(24,-14,14,-19);line(24,-14,24,-25);}
             if(i>0&&i!=5){p.setPen(Qt::NoPen);p.setBrush(QColor("#ff806c"));p.drawEllipse(QPointF(0,0),3,3);}
         }else if(family=="transform"){
             if(i==0){
@@ -2304,16 +2467,113 @@ class MainWindow : public QMainWindow {
         visualFinish(l);showPanel("Formas",w,455);
     }
     void rulerPanel(){
-        if(panelToggle("Régua"))return;auto* w=block("panel");auto* l=col(w,9,8);
-        auto* host=block("panel");auto* detail=col(host,0,7);
-        auto rebuild=[=](int i){replaceVisualBody(host);auto* child=block("panel");auto* c=col(child,0,7);detail->addWidget(child);if(i==0)return;
-            visualSlider(c,"ruler.angle","Ângulo",-180,180,0,"°");
-            if(i==4||i==6)visualSlider(c,"ruler.count","Divisões",2,32,6);
-            if(i==7||i==8)visualSlider(c,"ruler.distance","Intervalo",1,512,64," px");
-            auto* coords=new QFormLayout;c->addLayout(coords);number(coords,"ruler.x","Centro X",-16384,16384,document.width/2," px");number(coords,"ruler.y","Centro Y",-16384,16384,document.height/2," px");
-            visualToggle(c,"ruler.snap","Aderir à régua",true);visualToggle(c,"ruler.show","Mostrar guia",true);};
-        tiles(l,"ruler.type",{"Desativada","Reta","Circular","Elíptica","Radial","Espelho","Caleidoscópio","Matriz","Perspectiva"},"ruler",3,0,rebuild);
-        l->addWidget(divider());l->addWidget(host);rebuild(optionValues.value("ruler.type",0).toInt());visualFinish(l);showPanel("Régua",w,385);
+        if(panelToggle("Régua"))return;auto* w=block("panel");auto* l=col(w,9,7);
+        auto& state=canvas->rulers;
+        const QStringList normalNames={"Desativada","Reta","Circular","Elíptica","Radial"};
+        const QStringList symmetryNames={"Desativada","Espelho","Caleidoscópio","Rotação","Matriz","Matriz perspectiva"};
+        auto update=[this]{canvas->update();};
+        auto compact=[](QButtonGroup* group){for(auto* b:group->buttons())if(auto* tile=qobject_cast<QToolButton*>(b)){tile->setMinimumSize(66,54);tile->setIconSize({39,27});}};
+        optionValues["ruler.normal"]=state.normal;optionValues["ruler.symmetry"]=state.symmetry;
+        l->addWidget(label("Régua","section"));
+        auto* normalGroup=tiles(l,"ruler.normal",normalNames,"ruler",5,state.normal,{},QVector<int>{0,1,2,3,4});normalGroup->setObjectName("normalRulerTypes");compact(normalGroup);
+        auto* normalHost=block("panel");auto* normalDetail=col(normalHost,0,5);l->addWidget(normalHost);
+        auto rebuildNormal=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakNormal=rebuildNormal;
+        *rebuildNormal=[=]{
+            replaceVisualBody(normalHost);auto& r=canvas->rulers;
+            if(r.normal==RulerOff)return;
+            auto* child=block("panel");auto* c=col(child,0,5);normalDetail->addWidget(child);
+            auto* controls=row(nullptr,0,5);c->addLayout(controls);
+            auto* add=tool("Adicionar régua","plus");add->setObjectName("rulerAdd");controls->addWidget(add);
+            auto* list=new QComboBox;list->setObjectName("rulerSelect");list->setAccessibleName("Selecionar régua");controls->addWidget(list,1);
+            const int type=r.normal,n=int(r.guides.value(type).size());
+            for(int i=0;i<n;++i)list->addItem(normalNames.at(type)+" "+QString::number(i+1));
+            list->setCurrentIndex(r.selected.value(type,0));add->setEnabled(n<32);
+            auto* remove=tool("Excluir régua selecionada","trash-2");remove->setObjectName("rulerDelete");controls->addWidget(remove);
+            connect(list,&QComboBox::currentIndexChanged,child,[=](int index){if(index>=0){canvas->rulers.selected[type]=index;update();}});
+            connect(add,&QToolButton::clicked,child,[=]{canvas->rulers.addNormal(type);if(auto* guide=canvas->rulers.activeNormal()){guide->rx=std::max(20.0,document.width*.20);guide->ry=std::max(20.0,document.height*.15);}if(auto f=weakNormal.lock())(*f)();update();});
+            connect(remove,&QToolButton::clicked,child,[=]{
+                canvas->rulers.deleteNormal();const int selected=canvas->rulers.normal;
+                optionValues["ruler.normal"]=selected;normalGroup->button(selected)->setChecked(true);
+                if(auto f=weakNormal.lock())(*f)();update();
+            });
+        };
+        connect(normalGroup,&QButtonGroup::idClicked,normalHost,[=](int type){
+            auto& r=canvas->rulers;const bool newGuide=type!=RulerOff&&r.guides.value(type).isEmpty();r.selectNormal(type);
+            if(newGuide)if(auto* guide=r.activeNormal()){guide->rx=std::max(20.0,document.width*.20);guide->ry=std::max(20.0,document.height*.15);}
+            (*rebuildNormal)();update();
+        });
+        (*rebuildNormal)();
+        l->addWidget(divider());l->addWidget(label("Régua de simetria","section"));
+        auto* symmetryGroup=tiles(l,"ruler.symmetry",symmetryNames,"ruler",3,state.symmetry,{},QVector<int>{0,5,6,9,7,8});symmetryGroup->setObjectName("symmetryRulerTypes");compact(symmetryGroup);
+        auto* symHost=block("panel");auto* symDetail=col(symHost,0,6);l->addWidget(symHost);
+        auto rebuildSym=std::make_shared<std::function<void()>>();
+        *rebuildSym=[=]{
+            replaceVisualBody(symHost);auto& r=canvas->rulers;const int type=r.symmetry;
+            if(type==SymmetryOff)return;
+            auto* child=block("panel");auto* c=col(child,0,6);symDetail->addWidget(child);
+            c->addWidget(label(symmetryNames.at(type),"section"));
+            // The existing compact sliders are reused; values are synchronized with this artwork.
+            auto slider=[=](QString key,QString caption,int min,int max,int initial,QString suffix,std::function<void(int)> setter){
+                const QString path="ruler.ui."+key;optionValues[path]=initial;
+                auto* spin=visualSlider(c,path,caption,min,max,initial,suffix,[=]{setter(optionValues.value(path).toInt());update();});spin->setObjectName(key);spin->setProperty("strokeValue",true);return spin;
+            };
+            auto phase=[=]{
+                auto* line=row(nullptr,0,6);line->addWidget(label("Fase"),1);
+                auto* minus=tool("Diminuir fase","minus");minus->setObjectName("visualStep");minus->setFixedSize(24,27);line->addWidget(minus);
+                auto* val=new QDoubleSpinBox;val->setObjectName("rulerPhase");val->setProperty("strokeValue",true);val->setRange(-100,100);val->setDecimals(1);val->setSingleStep(.1);val->setSuffix("%");val->setAlignment(Qt::AlignCenter);val->setButtonSymbols(QAbstractSpinBox::NoButtons);val->setFixedWidth(70);val->setValue(canvas->rulers.phases.value(type,0));line->addWidget(val);
+                auto* bar=new QSlider(Qt::Horizontal);bar->setObjectName("visualSlider");bar->setRange(-1000,1000);bar->setValue(qRound(val->value()*10));line->addWidget(bar,2);
+                auto* plus=tool("Aumentar fase","plus");plus->setObjectName("visualStep");plus->setFixedSize(24,27);line->addWidget(plus);c->addLayout(line);
+                connect(minus,&QToolButton::clicked,val,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,val,&QDoubleSpinBox::stepUp);
+                connect(bar,&QSlider::valueChanged,val,[=](int v){val->setValue(v/10.0);});
+                connect(val,&QDoubleSpinBox::valueChanged,bar,[=](double v){QSignalBlocker lock(bar);bar->setValue(qRound(v*10));canvas->rulers.phases[type]=v;update();});
+            };
+            if(type==SymmetryMirror){phase();return;}
+            if(type==SymmetryKaleidoscope||type==SymmetryRotation){
+                slider("rulerDivisions","Divisões",2,100,r.divisions.value(type,6),{},[=](int v){canvas->rulers.divisions[type]=v;});phase();return;
+            }
+            const bool perspective=type==SymmetryPerspective;
+            slider("rulerDivisionX","Divisão X",1,10,perspective?r.perspectiveX:r.arrayX,{},[=](int v){auto& t=canvas->rulers;if(perspective)t.perspectiveX=v;else t.arrayX=v;});
+            slider("rulerDivisionY","Divisão Y",1,10,perspective?r.perspectiveY:r.arrayY,{},[=](int v){auto& t=canvas->rulers;if(perspective)t.perspectiveY=v;else t.arrayY=v;});
+            if(perspective){slider("rulerDivisionZ","Divisão Z",1,10,r.perspectiveZ,{},[=](int v){canvas->rulers.perspectiveZ=v;});phase();}
+            auto* initial=row(nullptr,0,5);initial->addWidget(label("Posição inicial"),1);c->addLayout(initial);
+            const auto resetGeometry=[=](int points){
+                auto& t=canvas->rulers;auto& g=t.symmetryGuides[type];g=RulerGuide{};g.rx=std::max(30.0,document.width*.25);g.ry=std::max(30.0,document.height*.20);
+                if(perspective)t.perspectivePoints=points;update();
+            };
+            if(perspective){
+                auto* presets=new QButtonGroup(child);presets->setObjectName("rulerPerspectivePresets");
+                for(int i=1;i<=3;++i){auto* b=button(QString::number(i)+(i==1?" ponto":" pontos"));b->setCheckable(true);b->setObjectName("strokeChoice");presets->addButton(b,i);b->setChecked(r.perspectivePoints==i);initial->addWidget(b);}
+                connect(presets,&QButtonGroup::idClicked,child,resetGeometry);
+                auto* faces=row(nullptr,0,5);faces->addWidget(label("Face ativa"),1);c->addLayout(faces);
+                auto* faceGroup=new QButtonGroup(child);faceGroup->setObjectName("rulerFaces");
+                const QStringList names={"Frente","Lado","Topo"};
+                for(int i=0;i<3;++i){auto* b=button(names[i]);b->setObjectName("strokeChoice");b->setCheckable(true);faceGroup->addButton(b,i);b->setChecked(r.perspectiveFace==i);faces->addWidget(b);}
+                connect(faceGroup,&QButtonGroup::idClicked,child,[=](int i){canvas->rulers.perspectiveFace=i;update();});
+            }else{
+                auto* reset=button("Restaurar","undo-2");initial->addWidget(reset);connect(reset,&QPushButton::clicked,child,[=]{resetGeometry(0);});
+            }
+            auto* locked=new QCheckBox("Bloquear guia de matriz");locked->setObjectName("rulerLock");locked->setChecked(r.symLocked());c->addWidget(locked);
+            connect(locked,&QCheckBox::toggled,child,[=](bool value){auto& t=canvas->rulers;if(perspective)t.perspectiveLocked=value;else t.arrayLocked=value;update();});
+        };
+        connect(symmetryGroup,&QButtonGroup::idClicked,symHost,[=](int type){
+            auto& r=canvas->rulers;r.symmetry=type;
+            if(type!=SymmetryOff&&!r.symmetryGuides.contains(type)){auto& g=r.symmetryGuides[type];g.rx=std::max(30.0,document.width*.25);g.ry=std::max(30.0,document.height*.20);}
+            (*rebuildSym)();update();
+        });
+        (*rebuildSym)();
+        l->addWidget(divider());l->addWidget(label("Cor das réguas","section"));
+        auto* colors=row(nullptr,0,6);l->addLayout(colors);
+        auto colorButton=[=](QString caption,bool symmetry){
+            auto* b=button("");b->setObjectName(symmetry?"symmetryRulerColor":"normalRulerColor");colors->addWidget(b,1);
+            auto refresh=[=]{const auto color=symmetry?canvas->rulers.symmetryColor:canvas->rulers.normalColor;b->setText(caption+"  "+color.name().toUpper());b->setStyleSheet(QString("background:%1;color:%2;").arg(color.name(),color.lightness()>145?"#172336":"white"));};
+            refresh();connect(b,&QPushButton::clicked,w,[=]{
+                auto& value=symmetry?canvas->rulers.symmetryColor:canvas->rulers.normalColor;
+                const auto chosen=QColorDialog::getColor(value,this,caption,QColorDialog::ShowAlphaChannel);
+                if(chosen.isValid()){value=chosen;refresh();update();}
+            });
+        };
+        colorButton("Régua",false);colorButton("Simetria",true);
+        visualFinish(l);showPanel("Régua",w,460);
     }
     void materialsPanel(){configPanel("Materiais",390,[this](auto* f,auto* l){
         choice(f,"materials.category","Coleção",{"Favoritos","Texturas","Fundos","Retículas","Padrões","Balões","Formas","Imagens locais"});
@@ -3067,7 +3327,7 @@ class MainWindow : public QMainWindow {
         for(auto it=optionValues.cbegin();it!=optionValues.cend();++it)
             if(it.key().startsWith("filter."))filterPreviousOptions[it.key()]=it.value();
         filterReferenceVisible=referenceDock->isVisible();filterStatusVisible=statusBar()->isVisible();
-        filterMode=true;canvas->lassoSelecting=false;canvas->wandSelecting=false;canvas->cancelEyedropper();canvas->brushQuickEyedropper=false;canvas->eyedropperActive=false;if(eyedropperLayerTarget)eyedropperLayerTarget->hide();
+        filterMode=true;canvas->rulersSuppressed=true;canvas->rulerHandle=-1;canvas->update();canvas->lassoSelecting=false;canvas->wandSelecting=false;canvas->cancelEyedropper();canvas->brushQuickEyedropper=false;canvas->eyedropperActive=false;if(eyedropperLayerTarget)eyedropperLayerTarget->hide();
         rail->hide();quickTools->hide();sizeControls->hide();bottomDock->hide();setReferenceVisible(false);statusBar()->hide();
 
         auto* w=block("filterCatalog");w->setParent(canvas);w->setAttribute(Qt::WA_StyledBackground,true);
@@ -3204,8 +3464,11 @@ public:
         closePanel();viewPanel();QApplication::processEvents();if(!grab().save(QDir(path).filePath("Editor-Visualizacao.png")))return false;
         closePanel();gridPanel();QApplication::processEvents();if(!grab().save(QDir(path).filePath("Editor-Grade.png")))return false;
         closePanel();mangaViewPanel();QApplication::processEvents();if(!grab().save(QDir(path).filePath("Editor-Guias-Quadrinhos.png")))return false;
-        closePanel();optionValues["ruler.type"]=1;rulerPanel();QApplication::processEvents();
+        closePanel();const auto savedRulers=canvas->rulers;canvas->rulers.selectNormal(RulerStraight);rulerPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Regua.png")))return false;
+        closePanel();canvas->rulers.symmetry=SymmetryPerspective;auto& captureGuide=canvas->rulers.symGuide();captureGuide.rx=document.width*.25;captureGuide.ry=document.height*.20;
+        rulerPanel();QApplication::processEvents();if(!grab().save(QDir(path).filePath("Editor-Regua-Perspectiva.png")))return false;
+        closePanel();canvas->rulers=savedRulers;canvas->update();
         closePanel();selectTool(4);stabilizerPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Estabilizador.png")))return false;
         closePanel();const int previousShape=optionValues.value("shape.type",ShapeOff).toInt();
@@ -3440,7 +3703,29 @@ public:
         closePanel();if(canvas->gridAdjust)return false;mangaViewPanel();QApplication::processEvents();
         auto* bleed=optionWindow->findChild<QDoubleSpinBox*>("mangaBleed");auto* mangaApply=optionWindow->findChild<QPushButton*>("mangaApply");if(!bleed||!mangaApply)return false;
         bleed->setValue(31);mangaApply->click();QApplication::processEvents();if(canvas->mangaSettings.bleed!=31||activePanel!="Visualização")return false;
-        closePanel();rulerPanel();if(activePanel!="Régua"||!optionWindow->isVisible())return false;
+        closePanel();selectTool(4);rulerPanel();if(activePanel!="Régua"||!optionWindow->isVisible())return false;
+        auto* rulerNormals=optionWindow->findChild<QButtonGroup*>("normalRulerTypes");auto* rulerSymmetry=optionWindow->findChild<QButtonGroup*>("symmetryRulerTypes");
+        if(!rulerNormals||!rulerSymmetry||rulerNormals->buttons().size()!=5||rulerSymmetry->buttons().size()!=6)return false;
+        rulerNormals->button(RulerStraight)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(!canvas->rulers.activeNormal()||canvas->rulers.guides[RulerStraight].size()!=1)return false;
+        auto* addRuler=optionWindow->findChild<QToolButton*>("rulerAdd");if(!addRuler)return false;addRuler->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto* selectRuler=optionWindow->findChild<QComboBox*>("rulerSelect");if(!selectRuler||selectRuler->count()!=2||selectRuler->currentIndex()!=1)return false;
+        selectRuler->setCurrentIndex(0);if(canvas->rulers.selected.value(RulerStraight)!=0)return false;
+        rulerSymmetry->button(SymmetryPerspective)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(canvas->rulers.normal!=RulerStraight||canvas->rulers.symmetry!=SymmetryPerspective)return false;
+        auto* rulerX=optionWindow->findChild<QSpinBox*>("rulerDivisionX");auto* rulerZ=optionWindow->findChild<QSpinBox*>("rulerDivisionZ");auto* rulerLock=optionWindow->findChild<QCheckBox*>("rulerLock");
+        if(!rulerX||!rulerZ||!rulerLock||rulerX->maximum()!=10)return false;rulerX->setValue(7);rulerZ->setValue(5);rulerLock->setChecked(true);
+        if(canvas->rulers.perspectiveX!=7||canvas->rulers.perspectiveZ!=5||!canvas->rulers.symLocked())return false;
+        auto* presetsRuler=optionWindow->findChild<QButtonGroup*>("rulerPerspectivePresets");if(!presetsRuler)return false;presetsRuler->button(3)->click();
+        if(canvas->rulers.perspectivePoints!=3)return false;
+        const auto startGuide=canvas->rulers.activeNormal()->center;
+        if(!canvas->hitRulerHandle(startGuide,true))return false;canvas->moveRulerHandle(startGuide+QPointF(30,20));canvas->rulerHandle=-1;
+        if(canvas->rulers.activeNormal()->center!=startGuide+QPointF(30,20))return false;
+        auto* deleteRuler=optionWindow->findChild<QToolButton*>("rulerDelete");if(!deleteRuler)return false;deleteRuler->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(canvas->rulers.guides[RulerStraight].size()!=1||canvas->rulers.symmetry!=SymmetryPerspective)return false;
+        canvas->rulers.normalColor=QColor("#654321");const auto previousRulerState=canvas->rulers;canvas->rulers=RulerState{};canvas->rulers=previousRulerState;
+        if(canvas->rulers.normalColor!=QColor("#654321"))return false;
+        rulerNormals->button(RulerOff)->click();rulerSymmetry->button(SymmetryOff)->click();canvas->update();
         closePanel();shapePanel();QApplication::processEvents();
         if(!optionWindow->isVisible()||optionWindow->findChildren<QToolButton*>("visualTile").size()!=11)return false;
         auto* shapeTypes=optionWindow->findChild<QButtonGroup*>("shapeTypes");
@@ -3481,7 +3766,11 @@ public:
         layersPanel();if(layerWindow->isVisible())return false;layersPanel();if(!layerWindow->isVisible())return false;
         QPointF outside(100,25);QMouseEvent press(QEvent::MouseButtonPress,outside,canvas->mapToGlobal(outside.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
         QApplication::sendEvent(canvas,&press);if(layerWindow->isVisible())return false;
-        closePanel();openGallery();QApplication::processEvents();return pages->currentWidget()==galleryPage;
+        closePanel();const int rulerTestArt=currentArtwork;const int rulerOtherArt=gallery.add(L"Outra obra de teste",false,800,800);
+        openDocument(rulerOtherArt);if(canvas->rulers.normalColor==QColor("#654321"))return false;
+        canvas->rulers.symmetryColor=QColor("#113355");openDocument(rulerTestArt);
+        if(canvas->rulers.normalColor!=QColor("#654321")||canvas->rulers.symmetryColor==QColor("#113355")||canvas->rulers.guides.value(RulerStraight).size()!=1)return false;
+        openGallery();QApplication::processEvents();return pages->currentWidget()==galleryPage;
     }
 };
 
