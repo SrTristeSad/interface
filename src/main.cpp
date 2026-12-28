@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include "animation_export.hpp"
+#include "numeric_entry.hpp"
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QProgressDialog>
@@ -35,6 +36,8 @@
 
 namespace {
 const QColor ink("#172336"), accent("#ff806c"), paper("#f7f8fa");
+int thicknessPosition(double pixels){return qRound(10000*std::cbrt(std::clamp((pixels-.1)/999.9,0.0,1.0)));}
+double thicknessAt(int position){const double t=std::clamp(position/10000.0,0.0,1.0);return qRound((.1+999.9*t*t*t)*10)/10.0;}
 QIcon icon(const QString& name, QColor color=QColor("#e6edf7")) {
     QFile f(":/assets/icons/svg/"+name+".svg");
     if(!f.open(QIODevice::ReadOnly)) return {};
@@ -55,7 +58,11 @@ QPushButton* button(QString title,QString glyph={},bool primary=false) {
 QToolButton* tool(QString name,QString glyph) {
     auto* b=new QToolButton; b->setIcon(icon(glyph)); b->setIconSize(QSize(23,23));
     b->setToolTip(name); b->setAccessibleName(name); b->setCursor(Qt::PointingHandCursor);
-    b->setMinimumSize(36,32); return b;
+    b->setMinimumSize(36,32);
+    if((glyph=="plus"||glyph=="minus")&&(name.startsWith("Aumentar")||name.startsWith("Diminuir")||name.startsWith("Reduzir"))){
+        b->setAutoRepeat(true);b->setAutoRepeatDelay(350);b->setAutoRepeatInterval(65);
+    }
+    return b;
 }
 QWidget* block(QString name={}) {auto* w=new QWidget; w->setObjectName(name); return w;}
 QHBoxLayout* row(QWidget* w=nullptr,int m=0,int spacing=8) {
@@ -1016,9 +1023,11 @@ public:
         copyOrigin={std::clamp(.5+local.x()/doc->width,0.0,1.0),std::clamp(.5+local.y()/doc->height,0.0,1.0)};update();
     }
     void wheelEvent(QWheelEvent* e) override {
+        const QPointF anchor=canvasPoint(e->position());
         double s=e->angleDelta().y()/120.0*(invert?-1:1);
         if(e->modifiers()&Qt::ShiftModifier){if(allowViewRotation)angle=std::fmod(angle+s*15,360.);}
         else zoom=std::clamp(zoom*std::pow(1.12,s),.1,12.);
+        if(doc){QTransform map;map.translate(width()/2.0+pan.x(),height()/2.0+pan.y());map.rotate(angle);map.scale(viewScale(),viewScale());pan+=e->position()-map.map(anchor);}
         update();if(changed)changed();e->accept();
     }
     bool space=false,drag=false; QPointF start;
@@ -1253,6 +1262,8 @@ class MainWindow : public QMainWindow {
     QMap<QString,QVariant> filterPreviousOptions;
     int lastQuickTool=4;
     QDoubleSpinBox* sizeBox=nullptr; QSpinBox* opacityBox=nullptr;
+    QPointer<NumericEntryPopup> numericPopup;
+    int lastNonFilterTool=4;
     int activeTool=4,brushIndex=0,brushSize=30,opacity=100,toolPosition=0,columns=3;
     bool showTips=true,undoMessage=true,quickEyedropper=true,contentsLayerSelection=true;
     // Separate persistent interface preferences from session drawing state.
@@ -1280,6 +1291,7 @@ class MainWindow : public QMainWindow {
     void notice(const QString& msg){statusBar()->showMessage(msg,4500);}
     void connectButton(QAbstractButton* b,std::function<void()> fn){connect(b,&QAbstractButton::clicked,this,[fn]{fn();});}
     void closePanel(bool keepFilterOptions=false){
+        if(numericPopup&&numericPopup->isVisible())numericPopup->close();
         if(canvas&&canvas->materialPlacementActive)canvas->clearMaterialPlacement();
         if(canvas&&(canvas->selectionDraftActive||canvas->colorRangeActive||canvas->pasteActive))canvas->closeSelectionDraft();
         if(canvas&&canvas->gridAdjust){canvas->gridAdjust=false;canvas->gridOriginDragging=false;canvas->gridOriginChanged={};canvas->update();}
@@ -1300,10 +1312,56 @@ class MainWindow : public QMainWindow {
             quickTools->setVisible(!barsHidden);sizeControls->setVisible(!barsHidden);
             rail->setVisible(!barsHidden&&toolPosition!=2);bottomDock->show();
             setReferenceVisible(filterReferenceVisible);statusBar()->setVisible(filterStatusVisible);
-            placeEditorOverlays();canvas->setFocus();
+            placeEditorOverlays();selectTool(lastNonFilterTool);canvas->setFocus();
         }
+        if(pages&&pages->currentWidget()==editor&&canvas&&!QApplication::activeModalWidget())canvas->setFocus(Qt::OtherFocusReason);
+    }
+    // Scope the keypad's next-field action to the current panel/dialog, not hidden widgets.
+    QWidget* numericScope(QAbstractSpinBox* spin)const{
+        for(auto* w=spin->parentWidget();w;w=w->parentWidget()){
+            if(w==sizeControls||w==layerWindow||w==optionWindow||w==filterControls||
+               w==animationBar||qobject_cast<QDialog*>(w))return w;
+            if(w->isWindow())return w;
+        }
+        return spin->window();
+    }
+    static QAbstractSpinBox* numericField(QWidget* target){
+        if(auto* spin=qobject_cast<QAbstractSpinBox*>(target))return spin;
+        if(qobject_cast<QLineEdit*>(target))return qobject_cast<QAbstractSpinBox*>(target->parentWidget());
+        return nullptr;
+    }
+    static bool textInput(QWidget* target){
+        return target&&(qobject_cast<QLineEdit*>(target)||qobject_cast<QTextEdit*>(target)||
+                        qobject_cast<QPlainTextEdit*>(target)||qobject_cast<QAbstractSpinBox*>(target));
+    }
+    bool openNumericField(QWidget* target,QMouseEvent* e){
+        auto* spin=numericField(target);
+        if(!spin||spin->isReadOnly()||!spin->isEnabled()||!spin->isVisible()||
+           (!qobject_cast<QSpinBox*>(spin)&&!qobject_cast<QDoubleSpinBox*>(spin)))return false;
+        // Native up/down arrows retain their step action.
+        if(target==spin&&spin->buttonSymbols()!=QAbstractSpinBox::NoButtons){
+            QStyleOptionSpinBox opt;opt.initFrom(spin);opt.frame=spin->hasFrame();
+            opt.buttonSymbols=spin->buttonSymbols();opt.subControls=QStyle::SC_All;
+            const auto part=spin->style()->hitTestComplexControl(QStyle::CC_SpinBox,&opt,e->position().toPoint(),spin);
+            if(part==QStyle::SC_SpinBoxUp||part==QStyle::SC_SpinBoxDown)return false;
+        }
+        if(layerWindow&&layerWindow->isVisible()&&!layerWindow->isAncestorOf(spin))closePanel();
+        if(numericPopup&&numericPopup->isVisible())numericPopup->close();
+        numericPopup=new NumericEntryPopup(spin,numericScope(spin));e->accept();return true;
     }
     bool eventFilter(QObject* watched,QEvent* e) override {
+        auto* target=qobject_cast<QWidget*>(watched);
+        const bool press=e->type()==QEvent::MouseButtonPress||e->type()==QEvent::MouseButtonDblClick||e->type()==QEvent::TabletPress;
+        // A popup is modal to pointer input only. Dismiss without replaying the press on the drawing.
+        if(numericPopup&&numericPopup->isVisible()&&target&&target!=numericPopup.data()&&!numericPopup->isAncestorOf(target)&&press){
+            numericPopup->setAttribute(Qt::WA_NoMouseReplay);numericPopup->close();e->accept();return true;
+        }
+        if(e->type()==QEvent::ShortcutOverride&&textInput(target)){
+            // Do not let a global drawing shortcut steal typed text, numeric entry, or copy/paste.
+            if(static_cast<QKeyEvent*>(e)->key()!=Qt::Key_Escape||(numericPopup&&numericPopup->isVisible())){e->accept();return true;}
+        }
+        if(e->type()==QEvent::MouseButtonPress&&target&&static_cast<QMouseEvent*>(e)->button()==Qt::LeftButton&&
+           !QApplication::activePopupWidget()&&openNumericField(target,static_cast<QMouseEvent*>(e)))return true;
         if(animationPlaying&&watched==canvas&&(e->type()==QEvent::MouseButtonPress||e->type()==QEvent::MouseButtonRelease||e->type()==QEvent::MouseMove||e->type()==QEvent::TabletPress||e->type()==QEvent::TabletMove||e->type()==QEvent::TabletRelease||e->type()==QEvent::Wheel)){e->accept();return true;}
         if(watched==galleryPage&&e->type()==QEvent::DragEnter){auto* drag=static_cast<QDragEnterEvent*>(e);if(drag->mimeData()->hasUrls()){drag->acceptProposedAction();return true;}}
         if(watched==galleryPage&&e->type()==QEvent::Drop){auto* drop=static_cast<QDropEvent*>(e);if(drop->mimeData()->hasUrls()){int imported=0;for(const auto& url:drop->mimeData()->urls())if(url.isLocalFile()){const auto path=url.toLocalFile();if(path.endsWith(".paintproj",Qt::CaseInsensitive)?importProject(path):importImageFile(path))++imported;}notice(QString("%1 arquivo(s) importado(s).").arg(imported));drop->acceptProposedAction();return true;}}
@@ -1315,7 +1373,7 @@ class MainWindow : public QMainWindow {
             const bool rulerHandle=activePanel=="Régua"&&e->type()==QEvent::MouseButtonPress&&canvas->hitRulerHandle(canvas->canvasPoint(static_cast<QMouseEvent*>(e)->position()),false);
             if(rulerHandle)return QMainWindow::eventFilter(watched,e);
             const bool quickSample=e->type()==QEvent::MouseButtonPress&&activeTool==4&&quickEyedropper&&static_cast<QMouseEvent*>(e)->button()==Qt::RightButton;
-            closePanel();if(!quickSample){e->accept();return true;}
+            closePanel();canvas->setFocus();if(!quickSample){e->accept();return true;}
         }
         if(layerWindow&&layerWindow->isVisible()&&
            (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
@@ -1325,7 +1383,7 @@ class MainWindow : public QMainWindow {
                target!=layersDock&&(!layersDock||!layersDock->isAncestorOf(target))){
                 closePanel();
                 // First click on the drawing area dismisses the panel instead of drawing.
-                if(target==canvas){e->accept();return true;}
+                if(target==canvas){canvas->setFocus();e->accept();return true;}
             }
         }
         return QMainWindow::eventFilter(watched,e);
@@ -1540,7 +1598,7 @@ class MainWindow : public QMainWindow {
         const int id=gallery.add(name.toStdWString(),false,w,h);if(!loadProjectData(id,o)){gallery.items.pop_back();return false;}refreshGallery();return true;
     }
     QString galleryPath()const{return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/gallery.json";}
-    bool persistentSession()const{return !qApp->arguments().contains("--smoke")&&!qApp->arguments().contains("--animation-smoke")&&!qApp->arguments().contains("--capture");}
+    bool persistentSession()const{return !qApp->arguments().contains("--smoke")&&!qApp->arguments().contains("--animation-smoke")&&!qApp->arguments().contains("--interaction-smoke")&&!qApp->arguments().contains("--capture");}
     void saveGallery(){
         if(!persistentSession()||!galleryReady||galleryStorageBlocked)return;if(pages->currentWidget()==editor)rememberCurrentArtwork();QJsonArray entries;
         for(const auto& a:gallery.items){QJsonObject item{{"id",a.id},{"parent",a.parent},{"folder",a.folder},{"name",QString::fromStdWString(a.name)},{"trash",bool(gallery.trash.count(a.id))}};if(!a.folder)item["project"]=projectData(a.id);entries.append(item);}
@@ -1656,6 +1714,7 @@ class MainWindow : public QMainWindow {
         connect(close,&QToolButton::clicked,dialog,&QDialog::reject);root->addLayout(header);root->addWidget(divider());
         auto* body=row(nullptr,0,16);auto* left=col(nullptr,0,6);auto* right=col(nullptr,0,6);
         auto* wi=new QSpinBox;wi->setObjectName("newCanvasWidth");auto* he=new QSpinBox;he->setObjectName("newCanvasHeight");
+        wi->setAccessibleName("Largura");he->setAccessibleName("Altura");
         for(auto* spin:{wi,he}){spin->setRange(1,16384);spin->setValue(1000);spin->setSuffix(" px");}
         left->addWidget(label("Largura"));left->addWidget(wi);
         left->addWidget(label("Altura"));left->addWidget(he);
@@ -1667,7 +1726,7 @@ class MainWindow : public QMainWindow {
             p.setPen(QColor("#9cabbc"));p.setBrush(Qt::white);p.drawRect(r);p.end();preview->setPixmap(pm);};
         connect(wi,&QSpinBox::valueChanged,dialog,updatePreview);connect(he,&QSpinBox::valueChanged,dialog,updatePreview);updatePreview();
         auto* projectType=new QComboBox;projectType->setObjectName("newCanvasType");projectType->addItems({"Ilustração","Animação"});right->addWidget(projectType);
-        auto* fpsLine=block("panel");auto* fpsLayout=row(fpsLine,0,6);fpsLayout->addWidget(label("Quadros por segundo"));auto* fps=new QSpinBox;fps->setObjectName("newAnimationFps");fps->setRange(1,60);fps->setValue(12);fpsLayout->addWidget(fps);fpsLine->hide();right->addWidget(fpsLine);
+        auto* fpsLine=block("panel");auto* fpsLayout=row(fpsLine,0,6);fpsLayout->addWidget(label("Quadros por segundo"));auto* fps=new QSpinBox;fps->setObjectName("newAnimationFps");fps->setAccessibleName("Quadros por segundo");fps->setRange(1,60);fps->setValue(12);fpsLayout->addWidget(fps);fpsLine->hide();right->addWidget(fpsLine);
         right->addWidget(label("Modelos de tela"));auto* list=new QListWidget;list->setObjectName("newCanvasPresets");list->setMinimumHeight(222);
         auto addPreset=[&](QString name,int width,int height){auto* item=new QListWidgetItem(name+"  ·  "+dimensions(width,height),list);item->setData(Qt::UserRole,QSize(width,height));};
         auto refreshPresets=[=](int type){list->clear();fpsLine->setVisible(type==1);for(auto* spin:{wi,he})spin->setMaximum(type==1?4096:16384);
@@ -1735,6 +1794,9 @@ class MainWindow : public QMainWindow {
     }
     void updateBrushPreview(){
         if(!brushDock)return;
+        if(activeTool==0||activeTool==1||activeTool==2||activeTool==9){
+            brushDock->setIcon(icon(tools[activeTool].glyph));brushDock->setToolTip("Opções: "+QString::fromUtf8(tools[activeTool].name));return;
+        }
         if(activeTool==14){brushDock->setIcon(icon("image"));brushDock->setToolTip("Opções da tela");return;}
         if(activeTool==13){brushDock->setIcon(icon("pipette"));brushDock->setToolTip("Opções do conta-gotas");return;}
         if(activeTool==12){brushDock->setIcon(icon("panels-top-left"));brushDock->setToolTip("Opções dos quadros");return;}
@@ -1777,6 +1839,7 @@ class MainWindow : public QMainWindow {
         updateAnimationVisibility();placeEditorOverlays();canvas->setFocus();
     }
     void selectTool(int i){
+        if(i!=activeTool&&!activePanel.isEmpty())closePanel();
         if(canvas->materialPlacementActive)closePanel();
         if(canvas->selectionDraftActive||canvas->colorRangeActive||canvas->pasteActive)closePanel();
         canvas->lassoSelecting=i==2;canvas->wandSelecting=i==1;canvas->lassoDragging=false;canvas->lassoPoints.clear();
@@ -1793,12 +1856,15 @@ class MainWindow : public QMainWindow {
             sizeBox->setValue(optionValues.value(next+"size",strokeDefaultSize(nextMode,index)).toDouble());
             opacityBox->setValue(optionValues.value(next+"opacity",nextMode==8?specialDefaultOpacity(specialMode()):100).toInt());
         }
-        activeTool=i;canvas->cursorTool=i;canvas->cursorIcon=icon(tools[i].glyph,QColor("#243245"));
+        activeTool=i;if(i!=3)lastNonFilterTool=i;canvas->cursorTool=i;canvas->cursorIcon=icon(tools[i].glyph,QColor("#243245"));
         if(i==4||i==5){lastQuickTool=i;updateQuickToggle();}
-        if(previousMode!=nextMode||(i>=4&&i<=8)||i==10||i==11||i==12||i==13||i==14||wasVector||wasText||wasFrames||wasEyedropper||wasCanvas)updateBrushPreview();
+        updateBrushPreview();
         if(i<4||i>8)canvas->cursorIcon=icon(tools[i].glyph,QColor("#243245"));
         canvas->cancelEyedropper();if(eyedropperLayerTarget)eyedropperLayerTarget->hide();
         canvas->eyedropperActive=i==13;canvas->brushQuickEyedropper=i==4;canvas->quickEyedropperEnabled=quickEyedropper;
+        canvas->eyedropperCurrentLayer=i==13&&optionValues.value("eyedropper.source",0).toInt()==1;
+        canvas->frameMode=std::clamp(optionValues.value("frames.mode",0).toInt(),0,2);
+        canvas->frameGapX=optionValues.value("frames.gapx",20).toInt();canvas->frameGapY=optionValues.value("frames.gapy",40).toInt();
         canvas->textEditing=i==11;canvas->textDragMode=0;canvas->frameEditing=i==12;canvas->frameDragging=false;canvas->frameHandle=canvas->frameVertex=-1;canvas->update();
         updateSpecialGuide();
         if(auto* b=toolGroup->button(i))b->setChecked(true);
@@ -2134,7 +2200,7 @@ class MainWindow : public QMainWindow {
         rail->setFixedSize(58,578);railLayout=col(rail,3,0);
         toolGroup=new QButtonGroup(this);toolGroup->setExclusive(true);
         for(int i=0;i<15;++i){auto* b=new RailButton(i);railLayout->addWidget(b,0,Qt::AlignHCenter);toolGroup->addButton(b,i);}
-        connect(toolGroup,&QButtonGroup::idClicked,this,[this](int i){activateTool(i);});
+        connect(toolGroup,&QButtonGroup::idClicked,this,[this](int i){chooseTool(i);});
         canvas->resized=[this]{placeEditorOverlays();};
         sizeControls=block("sizeControls");sizeControls->setParent(canvas);sizeControls->setAttribute(Qt::WA_StyledBackground,true);auto* cl=row(sizeControls,6,24);
         sizeControls->setFixedHeight(48);cl->addStretch();
@@ -2143,14 +2209,14 @@ class MainWindow : public QMainWindow {
             connectButton(t,fn);return t;
         };
         sizeBox=new QDoubleSpinBox;sizeBox->setObjectName("compactValue");sizeBox->setAccessibleName("Espessura do pincel");
-        sizeBox->setDecimals(1);sizeBox->setRange(.1,1000);sizeBox->setValue(3);sizeBox->setSuffix(" px");sizeBox->setSingleStep(.5);sizeBox->setButtonSymbols(QAbstractSpinBox::NoButtons);sizeBox->setAlignment(Qt::AlignCenter);sizeBox->setFixedWidth(74);
-        auto* ss=new QSlider(Qt::Horizontal);ss->setObjectName("compactSlider");ss->setAccessibleName("Espessura do pincel");ss->setRange(1,10000);ss->setValue(30);ss->setFixedWidth(150);
+        sizeBox->setDecimals(1);sizeBox->setRange(.1,1000);sizeBox->setValue(3);sizeBox->setSuffix(" px");sizeBox->setSingleStep(.1);sizeBox->setButtonSymbols(QAbstractSpinBox::NoButtons);sizeBox->setAlignment(Qt::AlignCenter);sizeBox->setFixedWidth(74);
+        auto* ss=new QSlider(Qt::Horizontal);ss->setObjectName("compactSlider");ss->setAccessibleName("Espessura do pincel");ss->setRange(0,10000);ss->setValue(thicknessPosition(3));ss->setFixedWidth(150);
         auto* left=row(nullptr,0,5);left->addWidget(makeStep("Diminuir espessura","minus",[this]{sizeBox->stepDown();}));left->addWidget(sizeBox);left->addWidget(ss);left->addWidget(makeStep("Aumentar espessura","plus",[this]{sizeBox->stepUp();}));cl->addLayout(left);
-        opacityBox=new QSpinBox;opacityBox->setObjectName("compactValue");opacityBox->setAccessibleName("Opacidade da cor");opacityBox->setRange(0,100);opacityBox->setValue(100);opacityBox->setSuffix("%");opacityBox->setSingleStep(5);opacityBox->setButtonSymbols(QAbstractSpinBox::NoButtons);opacityBox->setAlignment(Qt::AlignCenter);opacityBox->setFixedWidth(59);
+        opacityBox=new QSpinBox;opacityBox->setObjectName("compactValue");opacityBox->setAccessibleName("Opacidade da cor");opacityBox->setRange(0,100);opacityBox->setValue(100);opacityBox->setSuffix("%");opacityBox->setSingleStep(1);opacityBox->setButtonSymbols(QAbstractSpinBox::NoButtons);opacityBox->setAlignment(Qt::AlignCenter);opacityBox->setFixedWidth(59);
         auto* os=new QSlider(Qt::Horizontal);os->setObjectName("compactSlider");os->setAccessibleName("Opacidade da cor");os->setRange(0,100);os->setValue(100);os->setFixedWidth(150);
         auto* right=row(nullptr,0,5);right->addWidget(makeStep("Diminuir opacidade","minus",[this]{opacityBox->stepDown();}));right->addWidget(opacityBox);right->addWidget(os);right->addWidget(makeStep("Aumentar opacidade","plus",[this]{opacityBox->stepUp();}));cl->addLayout(right);cl->addStretch();
-        connect(sizeBox,&QDoubleSpinBox::valueChanged,this,[=](double v){brushSize=qRound(v*10);canvas->cursorSize=v;canvas->update();QSignalBlocker sb(ss);ss->setValue(std::min(brushSize,10000));updateSpecialGuide();});
-        connect(ss,&QSlider::valueChanged,this,[=](int v){sizeBox->setValue(v/10.0);});
+        connect(sizeBox,&QDoubleSpinBox::valueChanged,this,[=](double v){brushSize=qRound(v*10);canvas->cursorSize=v;canvas->update();QSignalBlocker sb(ss);ss->setValue(thicknessPosition(v));updateSpecialGuide();});
+        connect(ss,&QSlider::valueChanged,this,[=](int v){sizeBox->setValue(thicknessAt(v));});
         connect(opacityBox,&QSpinBox::valueChanged,this,[=](int v){opacity=v;os->setValue(v);updateSwatch();});
         connect(os,&QSlider::valueChanged,opacityBox,&QSpinBox::setValue);
         bottomDock=block("bottomDock");bottomDock->setParent(canvas);bottomDock->setAttribute(Qt::WA_StyledBackground,true);bottomDock->setFixedHeight(58);auto* b=row(bottomDock,0,0);
@@ -2158,8 +2224,8 @@ class MainWindow : public QMainWindow {
             auto* t=tool(name,glyph);t->setObjectName("bottomAction");t->setIconSize({28,28});t->setFixedSize(56,46);
             auto* cell=block("dockCell");auto* layout=row(cell,0,0);layout->addWidget(t,0,Qt::AlignCenter);b->addWidget(cell,1);connectButton(t,fn);return t;
         };
-        quickToggle=addDock("Lápis / Borracha","pencil",[this]{selectTool(lastQuickTool==4?5:4);});quickToggle->setObjectName("quickTool");quickToggle->setIconSize({35,35});updateQuickToggle();
-        brushDock=addDock("Tipo de pincel","paintbrush",[this]{if(activeTool==8)specialPanel();else if(activeTool==10)vectorPanel();else if(activeTool==11)textPanel();else if(activeTool==12)framesPanel();else if(activeTool==13)eyedropperPanel();else if(activeTool==14)canvasPanel();else brushPanel();});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
+        quickToggle=addDock("Lápis / Borracha","pencil",[this]{closePanel();selectTool(lastQuickTool==4?5:4);canvas->setFocus();});quickToggle->setObjectName("quickTool");quickToggle->setIconSize({35,35});updateQuickToggle();
+        brushDock=addDock("Tipo de pincel","paintbrush",[this]{openToolOptions(activeTool);});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
         colorDock=addDock("Cor","palette",[this]{colorPanel();});updateSwatch();
         hideDock=addDock("Ocultar barras","chevron-down",[this]{setBarsHidden(!barsHidden);});hideDock->setObjectName("hideBars");
         addDock("Desfazer","undo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
@@ -2177,11 +2243,11 @@ class MainWindow : public QMainWindow {
         shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(canvas->cancelEyedropper())return;if(eyedropperLayerTarget&&eyedropperLayerTarget->isVisible()){eyedropperLayerTarget->hide();return;}if(filterMode||dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else backPanel();});
         shortcut("Ctrl+C",[this]{if(canvas->hasFocus())copySelection(false);});shortcut("Ctrl+X",[this]{if(canvas->hasFocus())copySelection(true);});shortcut("Ctrl+V",[this]{if(canvas->hasFocus())pasteSelectionPanel();});shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
-    bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();return true;}return false;}
+    bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();canvas->setFocus();return true;}return false;}
     void updateSwatch(){if(colorDock){colorDock->setIcon(QIcon(colorTile(selectedColor(),{28,28})));colorDock->setIconSize({28,28});}}
     void toolsPanel(){
         if(panelToggle("Ferramentas"))return;auto* w=block("panel");auto* l=col(w,12);auto* g=new QGridLayout;g->setSpacing(6);
-        for(int i=0;i<15;++i){auto* b=new QToolButton;b->setIcon(icon(tools[i].glyph));b->setIconSize({25,25});b->setText(QString::fromUtf8(tools[i].name));b->setToolTip(b->text());b->setToolButtonStyle(!prefOn("labels")?Qt::ToolButtonIconOnly:columns==1?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);b->setMinimumHeight(34);b->setCheckable(true);b->setChecked(i==activeTool);g->addWidget(b,i/columns,i%columns);connectButton(b,[this,i]{closePanel();activateTool(i);});}
+        for(int i=0;i<15;++i){auto* b=new QToolButton;b->setIcon(icon(tools[i].glyph));b->setIconSize({25,25});b->setText(QString::fromUtf8(tools[i].name));b->setToolTip(b->text());b->setToolButtonStyle(!prefOn("labels")?Qt::ToolButtonIconOnly:columns==1?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);b->setMinimumHeight(34);b->setCheckable(true);b->setChecked(i==activeTool);g->addWidget(b,i/columns,i%columns);connectButton(b,[this,i]{closePanel();chooseTool(i);});}
         l->addLayout(g);l->addStretch();showPanel("Ferramentas",w,columns==1?270:415,Qt::LeftDockWidgetArea);
     }
     void editTipPattern(const QString& prefix){
@@ -2288,12 +2354,12 @@ class MainWindow : public QMainWindow {
             auto* r=row(nullptr,0,5);ql->addLayout(r);auto* lbl=label(title);lbl->setMinimumWidth(76);r->addWidget(lbl);
             auto* minus=tool("Diminuir "+title,"minus");minus->setObjectName("visualStep");minus->setFixedSize(24,26);minus->setMinimumSize(24,26);r->addWidget(minus);
             auto* v=new QDoubleSpinBox;v->setObjectName("visualValue");v->setRange(lo,hi);v->setDecimals(step<1?1:0);v->setSingleStep(step);v->setSuffix(suffix);v->setButtonSymbols(QAbstractSpinBox::NoButtons);v->setAlignment(Qt::AlignCenter);v->setFixedWidth(68);v->setValue(external?external->value():externalInt->value());r->addWidget(v);
-            auto* sl=new QSlider(Qt::Horizontal);sl->setObjectName("visualSlider");sl->setRange(qRound(lo/step),qRound(hi/step));sl->setValue(qRound(v->value()/step));r->addWidget(sl,1);
+            auto* sl=new QSlider(Qt::Horizontal);sl->setObjectName("visualSlider");sl->setRange(external?0:qRound(lo/step),external?10000:qRound(hi/step));sl->setValue(external?thicknessPosition(v->value()):qRound(v->value()/step));r->addWidget(sl,1);
             auto* plus=tool("Aumentar "+title,"plus");plus->setObjectName("visualStep");plus->setFixedSize(24,26);plus->setMinimumSize(24,26);r->addWidget(plus);
             connect(minus,&QToolButton::clicked,v,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,v,&QDoubleSpinBox::stepUp);
-            connect(sl,&QSlider::valueChanged,v,[=](int i){v->setValue(i*step);});
+            connect(sl,&QSlider::valueChanged,v,[=](int i){v->setValue(external?thicknessAt(i):i*step);});
             connect(v,&QDoubleSpinBox::valueChanged,w,[=](double n){
-                QSignalBlocker guard(sl);sl->setValue(qRound(n/step));optionValues[key()+option]=n;
+                QSignalBlocker guard(sl);sl->setValue(external?thicknessPosition(n):qRound(n/step));optionValues[key()+option]=n;
                 if(external)external->setValue(n);else externalInt->setValue(qRound(n));previewStroke();
             });
             if(external)connect(external,&QDoubleSpinBox::valueChanged,v,[=](double n){if(w->isVisible())v->setValue(n);});
@@ -2555,8 +2621,8 @@ class MainWindow : public QMainWindow {
         auto* spaceModel=qobject_cast<QStandardItemModel*>(space->model());if(spaceModel)spaceModel->item(3)->setEnabled(false);space->setItemData(3,"Exportação CMYK com perfis de impressão depende do motor de cor.",Qt::ToolTipRole);
         l->addLayout(form);
         auto* transparent=new QCheckBox("Fundo transparente");transparent->setObjectName("exportTransparent");transparent->setChecked(document.background!=0);l->addWidget(transparent);
-        auto* qualityRow=block("panel");auto* qr=row(qualityRow,0,6);qr->addWidget(label("Qualidade JPEG"));auto* quality=new QSlider(Qt::Horizontal);quality->setRange(1,100);quality->setValue(95);quality->setObjectName("exportQuality");qr->addWidget(quality,1);auto* qualityValue=label("95%");qr->addWidget(qualityValue);l->addWidget(qualityRow);
-        connect(quality,&QSlider::valueChanged,w,[=](int v){qualityValue->setText(QString::number(v)+"%");});
+        auto* qualityRow=block("panel");auto* qr=row(qualityRow,0,6);qr->addWidget(label("Qualidade JPEG"));auto* quality=new QSlider(Qt::Horizontal);quality->setRange(1,100);quality->setValue(95);quality->setObjectName("exportQuality");qr->addWidget(quality,1);auto* qualityValue=new QSpinBox;qualityValue->setObjectName("visualValue");qualityValue->setAccessibleName("Qualidade JPEG");qualityValue->setRange(1,100);qualityValue->setValue(95);qualityValue->setSuffix("%");qualityValue->setButtonSymbols(QAbstractSpinBox::NoButtons);qualityValue->setAlignment(Qt::AlignCenter);qualityValue->setFixedWidth(52);qr->addWidget(qualityValue);l->addWidget(qualityRow);
+        connect(quality,&QSlider::valueChanged,qualityValue,&QSpinBox::setValue);connect(qualityValue,&QSpinBox::valueChanged,quality,&QSlider::setValue);
         auto* aiScale=new QCheckBox("Super-resolução ×2 (IA)");aiScale->setEnabled(false);aiScale->setToolTip("Modelo de super-resolução não integrado.");l->addWidget(aiScale);
         auto* aiProtection=new QCheckBox("Perturbação de IA");aiProtection->setEnabled(false);aiProtection->setToolTip("Recurso não integrado.");l->addWidget(aiProtection);
         auto* note=label("Exporta a composição disponível na prévia, sem as barras e guias.","muted");note->setWordWrap(true);l->addWidget(note);
@@ -2624,7 +2690,8 @@ class MainWindow : public QMainWindow {
             auto* preview=new LayerPreview(&document);preview->imageProvider=[this]{double f=std::min(1.0,240.0/std::max(document.width,document.height));return renderArtwork({std::max(1,qRound(document.width*f)),std::max(1,qRound(document.height*f))},document.background!=0);};ll->addWidget(preview,1);
             auto* previewActions=row(nullptr,0,1);ll->addLayout(previewActions);
             auto action=[](QString title,QString glyph,int size=28){
-                auto* b=new QToolButton;b->setObjectName("layerAction");b->setIcon(panelIcon(glyph));b->setIconSize({size-7,size-7});
+                auto* b=new QToolButton;b->setObjectName("layerAction");b->setIcon(panelIcon(glyph));
+                if(title.startsWith("Aumentar")||title.startsWith("Diminuir")){b->setAutoRepeat(true);b->setAutoRepeatDelay(350);b->setAutoRepeatInterval(65);}b->setIconSize({size-7,size-7});
                 b->setFixedSize(size,size);b->setAccessibleName(title);b->setToolTip(title);b->setCursor(Qt::PointingHandCursor);return b;};
             auto* add=action("Adicionar camada","plus",29);auto* duplicate=action("Adicionar camada especial","special-layer",29);
             auto* camera=action("Importar imagem","images",29);auto* flipCanvasH=action("Espelhar canvas horizontalmente","flip-horizontal",29);
@@ -4049,13 +4116,13 @@ class MainWindow : public QMainWindow {
             auto quick=[&](QString caption,QString field,bool thickness){
                 auto* line=row(nullptr,0,5);auto* title=label(caption);title->setMinimumWidth(105);line->addWidget(title);
                 auto* minus=tool("Diminuir "+caption,"minus");minus->setObjectName("visualStep");minus->setFixedSize(24,27);line->addWidget(minus);
-                auto* val=new QDoubleSpinBox;val->setObjectName("visualValue");val->setAccessibleName(caption);val->setDecimals(thickness?1:0);val->setRange(thickness?.1:0,thickness?1000:100);val->setSingleStep(thickness?.5:1);val->setSuffix(thickness?" px":"%");val->setButtonSymbols(QAbstractSpinBox::NoButtons);val->setAlignment(Qt::AlignCenter);val->setFixedWidth(72);val->setValue(thickness?sizeBox->value():opacityBox->value());line->addWidget(val);
-                auto* slider=new QSlider(Qt::Horizontal);slider->setObjectName("visualSlider");const int factor=thickness?10:1;slider->setRange(thickness?1:0,thickness?10000:100);slider->setValue(qRound(val->value()*factor));line->addWidget(slider,1);
+                auto* val=new QDoubleSpinBox;val->setObjectName("visualValue");val->setAccessibleName(caption);val->setDecimals(thickness?1:0);val->setRange(thickness?.1:0,thickness?1000:100);val->setSingleStep(thickness?.1:1);val->setSuffix(thickness?" px":"%");val->setButtonSymbols(QAbstractSpinBox::NoButtons);val->setAlignment(Qt::AlignCenter);val->setFixedWidth(72);val->setValue(thickness?sizeBox->value():opacityBox->value());line->addWidget(val);
+                auto* slider=new QSlider(Qt::Horizontal);slider->setObjectName("visualSlider");slider->setRange(0,thickness?10000:100);slider->setValue(thickness?thicknessPosition(val->value()):qRound(val->value()));line->addWidget(slider,1);
                 auto* plus=tool("Aumentar "+caption,"plus");plus->setObjectName("visualStep");plus->setFixedSize(24,27);line->addWidget(plus);c->addLayout(line);
                 connect(minus,&QToolButton::clicked,val,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,val,&QDoubleSpinBox::stepUp);
-                connect(slider,&QSlider::valueChanged,val,[=](int n){val->setValue(double(n)/factor);});
+                connect(slider,&QSlider::valueChanged,val,[=](int n){val->setValue(thickness?thicknessAt(n):double(n));});
                 connect(val,&QDoubleSpinBox::valueChanged,body,[=](double n){
-                    {QSignalBlocker guard(slider);slider->setValue(qRound(n*factor));}optionValues[k+field]=n;
+                    {QSignalBlocker guard(slider);slider->setValue(thickness?thicknessPosition(n):qRound(n));}optionValues[k+field]=n;
                     if(thickness)sizeBox->setValue(n);else opacityBox->setValue(qRound(n));
                 });
                 if(thickness)connect(sizeBox,&QDoubleSpinBox::valueChanged,val,[=](double n){if(body->isVisible())val->setValue(n);});
@@ -4204,12 +4271,12 @@ class MainWindow : public QMainWindow {
                 connect(pen,&QComboBox::currentIndexChanged,body,[=](int value){optionValues["vector.pen"]=value;repaint();});
                 auto* thicknessControl=block("panel");auto* thicknessRow=row(thicknessControl,0,4);
                 auto* less=tool("Diminuir espessura","minus");less->setObjectName("visualStep");less->setFixedSize(24,27);thicknessRow->addWidget(less);
-                auto* sz=new QDoubleSpinBox;sz->setObjectName("visualValue");sz->setAccessibleName("Espessura do traço");sz->setDecimals(1);sz->setRange(.1,1000);sz->setSingleStep(.5);sz->setButtonSymbols(QAbstractSpinBox::NoButtons);sz->setAlignment(Qt::AlignCenter);sz->setFixedWidth(72);sz->setSuffix(" px");sz->setValue(optionValues.value("vector.width",3.0).toDouble());thicknessRow->addWidget(sz);
-                auto* thicknessSlider=new QSlider(Qt::Horizontal);thicknessSlider->setObjectName("visualSlider");thicknessSlider->setRange(1,10000);thicknessSlider->setValue(qRound(sz->value()*10));thicknessRow->addWidget(thicknessSlider,1);
+                auto* sz=new QDoubleSpinBox;sz->setObjectName("visualValue");sz->setAccessibleName("Espessura do traço");sz->setDecimals(1);sz->setRange(.1,1000);sz->setSingleStep(.1);sz->setButtonSymbols(QAbstractSpinBox::NoButtons);sz->setAlignment(Qt::AlignCenter);sz->setFixedWidth(72);sz->setSuffix(" px");sz->setValue(optionValues.value("vector.width",3.0).toDouble());thicknessRow->addWidget(sz);
+                auto* thicknessSlider=new QSlider(Qt::Horizontal);thicknessSlider->setObjectName("visualSlider");thicknessSlider->setRange(0,10000);thicknessSlider->setValue(thicknessPosition(sz->value()));thicknessRow->addWidget(thicknessSlider,1);
                 auto* more=tool("Aumentar espessura","plus");more->setObjectName("visualStep");more->setFixedSize(24,27);thicknessRow->addWidget(more);form->addRow("Espessura",thicknessControl);
                 connect(less,&QToolButton::clicked,sz,&QDoubleSpinBox::stepDown);connect(more,&QToolButton::clicked,sz,&QDoubleSpinBox::stepUp);
-                connect(thicknessSlider,&QSlider::valueChanged,sz,[=](int value){sz->setValue(value/10.0);});
-                connect(sz,&QDoubleSpinBox::valueChanged,body,[=](double value){{QSignalBlocker guard(thicknessSlider);thicknessSlider->setValue(qRound(value*10));}optionValues["vector.width"]=value;repaint();});
+                connect(thicknessSlider,&QSlider::valueChanged,sz,[=](int value){sz->setValue(thicknessAt(value));});
+                connect(sz,&QDoubleSpinBox::valueChanged,body,[=](double value){{QSignalBlocker guard(thicknessSlider);thicknessSlider->setValue(thicknessPosition(value));}optionValues["vector.width"]=value;repaint();});
                 color("vector.fillColor","Cor do preenchimento",Qt::transparent);repaint();
                 c->addWidget(divider());link(c,"Ordem das formas","layers",OrderPage);command(c,"Excluir formas","trash-2");finish(SelectPage);
             }else if(page==CommandsPage){
@@ -4983,7 +5050,7 @@ class MainWindow : public QMainWindow {
     void filterPanel(){
         if(filterMode){closePanel();return;}
         if(!prefOn("saveFilter"))clearOptionPrefix("filter.");
-        closePanel();activePanel="Efeitos e filtros";
+        closePanel();selectTool(3);activePanel="Efeitos e filtros";
         filterPreviousOptions.clear();
         for(auto it=optionValues.cbegin();it!=optionValues.cend();++it)
             if(it.key().startsWith("filter."))filterPreviousOptions[it.key()]=it.value();
@@ -5071,15 +5138,36 @@ class MainWindow : public QMainWindow {
         refresh(selected);list->setCurrentRow(1);w->show();adjustment->show();placeEditorOverlays();canvas->setFocus();
     }
 
-    void activateTool(int i){
-        if(i==1&&!prefOn("saveWand"))clearOptionPrefix("wand.");
-        if(i==9&&!prefOn("saveBucket"))clearOptionPrefix("bucket.");
-        selectTool(i);
+    void openToolOptions(int i){
         switch(i){
         case 0:transformPanel();break;case 1:fillPanel(true);break;case 2:lassoPanel();break;case 3:filterPanel();break;
-        case 4:case 5:closePanel();break;case 6:case 7:brushPanel();break;
+        case 4:case 5:case 6:case 7:brushPanel();break;
         case 8:specialPanel();break;case 9:fillPanel(false);break;case 10:vectorPanel();break;case 11:textPanel();break;case 12:framesPanel();break;case 13:eyedropperPanel();break;case 14:canvasPanel();break;
         }
+    }
+    void prepareTool(int i){
+        if(i!=activeTool){
+            if(i==1&&!prefOn("saveWand"))clearOptionPrefix("wand.");
+            if(i==9&&!prefOn("saveBucket"))clearOptionPrefix("bucket.");
+        }
+    }
+    // The rail selects a drawing tool, the properties button opens its actual menu.
+    // A second tap on the active tool is a convenient shortcut to those properties.
+    // Transform, filter and canvas operations are command modes and open immediately.
+    void chooseTool(int i){
+        if(animationPlaying)return;
+        const bool alreadySelected=i==activeTool;
+        prepareTool(i);
+        if(!alreadySelected){closePanel();selectTool(i);}
+        else if(activePanel=="Ferramentas")closePanel();
+        if(alreadySelected||i==0||i==3||i==14)openToolOptions(i);
+        else canvas->setFocus();
+        if(activePanel.isEmpty())canvas->setFocus();
+    }
+    // Explicit command entry used by layer actions, captures and internal navigation.
+    void activateTool(int i){
+        prepareTool(i);selectTool(i);
+        if(i==4||i==5)closePanel();else openToolOptions(i);
     }
 
 public:
@@ -5119,6 +5207,13 @@ public:
         document.get(document.layers[1].id).visible=false;sizeBox->setValue(5.0);canvas->zoom=1.35;canvas->update();
         QApplication::processEvents();QDir().mkpath(path);
         if(!grab().save(QDir(path).filePath("Editor.png")))return false;
+        {
+            numericPopup=new NumericEntryPopup(opacityBox,sizeControls);QApplication::processEvents();
+            if(!numericPopup||!numericPopup->isVisible())return false;
+            QPixmap image=grab();QPainter painter(&image);painter.drawPixmap(mapFromGlobal(numericPopup->mapToGlobal(QPoint(0,0))),numericPopup->grab());painter.end();
+            if(!image.save(QDir(path).filePath("Editor-Entrada-Numerica.png")))return false;
+            numericPopup->close();QApplication::processEvents();
+        }
         layersPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Camadas.png")))return false;
         for(auto spec:QVector<QPair<int,QString>>{{3,"Editor-Efeitos.png"},{12,"Editor-Quadros.png"},{13,"Editor-Conta-Gotas.png"},{14,"Editor-Tela.png"},{11,"Editor-Texto.png"}}){
@@ -5202,6 +5297,66 @@ public:
         const int drawing=gallery.add(L"Ilustração normal",false,96,64);openDocument(drawing);QApplication::processEvents();
         if(animationBar->isVisible()||!canvas->animationGhosts.isEmpty()||!canvas->animationPlaybackImage.isNull())return smokeFailure(__LINE__);
         return true;
+    }
+    bool interactionSmoke(){
+        colorTestMode=true;resize(1280,820);openGallery();QApplication::processEvents();
+        const int id=gallery.add(L"Teste de interação",false,640,480);openDocument(id);QApplication::processEvents();
+        auto press=[&](QWidget* w,QPoint point){
+            QMouseEvent e(QEvent::MouseButtonPress,QPointF(point),QPointF(w->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(w,&e);QApplication::processEvents();
+        };
+        auto openNumber=[&](QAbstractSpinBox* spin){
+            if(!spin)return false;
+            auto* edit=spin->findChild<QLineEdit*>();if(!edit)return false;
+            press(edit,edit->rect().center());return numericPopup&&numericPopup->isVisible();
+        };
+        auto numericText=[&](){return numericPopup?numericPopup->findChild<QLineEdit*>("numericText"):nullptr;};
+        auto numericKey=[&](const QString& name){
+            auto* key=numericPopup?numericPopup->findChild<QPushButton*>(name):nullptr;
+            if(!key||!key->isVisible())return false;key->click();QApplication::processEvents();return true;
+        };
+        for(auto spec:QVector<QPair<int,QString>>{{9,"Balde"},{1,"Varinha mágica"},{2,"Laço"},{6,"Borrar"},{7,"Desfoque"},{8,"Caneta especial"},{10,"Vetor"},{11,"Texto"},{12,"Divisor de quadros"},{13,"Conta-gotas"}}){
+            toolGroup->button(spec.first)->click();QApplication::processEvents();
+            if(activeTool!=spec.first||!activePanel.isEmpty())return smokeFailure(__LINE__);
+            brushDock->click();QApplication::processEvents();
+            if(activePanel!=spec.second||!optionWindow||!optionWindow->isVisible())return smokeFailure(__LINE__);
+            brushDock->click();if(!activePanel.isEmpty()||activeTool!=spec.first)return smokeFailure(__LINE__);
+            toolGroup->button(spec.first)->click();if(activePanel!=spec.second)return smokeFailure(__LINE__);
+            closePanel();
+        }
+        toolGroup->button(4)->click();if(activeTool!=4||!activePanel.isEmpty())return smokeFailure(__LINE__);
+        if(!openNumber(sizeBox)||!numericText()||!numericKey("numericClear")||!numericKey("numericDigit1")||!numericKey("numericDecimal")||!numericKey("numericDigit4")||!numericKey("numericConfirm"))return smokeFailure(__LINE__);
+        if(std::abs(sizeBox->value()-1.4)>.001||brushSize!=14||(numericPopup&&numericPopup->isVisible()))return smokeFailure(__LINE__);
+        if(!openNumber(sizeBox)||!numericText())return smokeFailure(__LINE__);
+        numericText()->setText("3,7");if(!numericKey("numericNext")||std::abs(sizeBox->value()-3.7)>.001||!numericText())return smokeFailure(__LINE__);
+        if(numericPopup->findChild<QPushButton*>("numericDecimal")->isVisible())return smokeFailure(__LINE__);
+        numericText()->setText("73");QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(numericText(),&enter);QApplication::processEvents();
+        if(opacityBox->value()!=73||opacity!=73||(numericPopup&&numericPopup->isVisible()))return smokeFailure(__LINE__);
+        if(!openNumber(opacityBox))return smokeFailure(__LINE__);numericText()->setText("invalid");
+        if(!numericKey("numericConfirm")||!numericPopup||!numericPopup->isVisible()||opacity!=73)return smokeFailure(__LINE__);
+        numericText()->setText("12");QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(numericText(),&escape);QApplication::processEvents();
+        if(opacity!=73||(numericPopup&&numericPopup->isVisible()))return smokeFailure(__LINE__);
+        if(!openNumber(opacityBox))return smokeFailure(__LINE__);numericText()->setText("500");if(!numericKey("numericConfirm")||opacity!=100)return smokeFailure(__LINE__);
+        if(!openNumber(opacityBox))return smokeFailure(__LINE__);numericText()->setText("10");press(canvas,QPoint(120,30));
+        if(opacity!=100||(numericPopup&&numericPopup->isVisible()))return smokeFailure(__LINE__);
+        auto sliders=sizeControls->findChildren<QSlider*>();if(sliders.size()!=2)return smokeFailure(__LINE__);
+        auto* slider=sliders[1];const QPoint sliderPoint(slider->width()*3/4,slider->height()/2);press(slider,sliderPoint);
+        QMouseEvent release(QEvent::MouseButtonRelease,QPointF(sliderPoint),QPointF(slider->mapToGlobal(sliderPoint)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(slider,&release);QApplication::processEvents();
+        if(opacityBox->value()<65||opacityBox->value()>85)return smokeFailure(__LINE__);
+        layersPanel();QApplication::processEvents();auto* layerOpacity=layerWindow->findChild<QSpinBox*>("layerOpacity");
+        if(!openNumber(layerOpacity))return smokeFailure(__LINE__);numericText()->setText("42");if(!numericKey("numericConfirm")||document.get(document.active).opacity!=42||!layerWindow->isVisible())return smokeFailure(__LINE__);
+        press(canvas,QPoint(120,30));if(layerWindow->isVisible())return smokeFailure(__LINE__);
+        toolGroup->button(1)->click();brushDock->click();QApplication::processEvents();QSpinBox* expansion=nullptr;
+        for(auto* spin:optionWindow->findChildren<QSpinBox*>())if(spin->accessibleName()=="Expansão")expansion=spin;
+        if(!openNumber(expansion)||!numericKey("numericClear")||!numericKey("numericDigit5")||!numericKey("numericSign")||!numericKey("numericConfirm")||expansion->value()!=-5)return smokeFailure(__LINE__);
+        closePanel();toolGroup->button(3)->click();QApplication::processEvents();if(!filterMode||activeTool!=3)return smokeFailure(__LINE__);closePanel();
+        if(filterMode||activeTool!=1||!canvas->wandSelecting)return smokeFailure(__LINE__);
+        openGallery();newCanvas();QApplication::processEvents();if(!creationDialog)return smokeFailure(__LINE__);
+        auto* width=creationDialog->findChild<QSpinBox*>("newCanvasWidth");auto* height=creationDialog->findChild<QSpinBox*>("newCanvasHeight");
+        if(!openNumber(width)||!numericText())return smokeFailure(__LINE__);numericText()->setText("640");
+        if(!numericKey("numericNext")||width->value()!=640||!numericText())return smokeFailure(__LINE__);
+        numericText()->setText("480");if(!numericKey("numericConfirm")||height->value()!=480)return smokeFailure(__LINE__);
+        creationDialog->reject();QApplication::processEvents();return true;
     }
     bool moveAnimationFrameForTest(){
         moveAnimationFrame(1,0);if(currentAnimation()->timeline.selected!=0||canvas->sourceImage.pixelColor(45,25)!=QColor(Qt::blue))return false;
@@ -5563,7 +5718,7 @@ public:
 };
 
 int main(int argc,char** argv){
-    QApplication app(argc,argv);app.setStyle("Fusion");
+    QApplication app(argc,argv);app.setStyle(new DirectSliderStyle);
     // Offscreen Windows runners do not always register system font families.
     QString fontFamily="Segoe UI";
 #ifdef Q_OS_WIN
@@ -5734,6 +5889,7 @@ int main(int argc,char** argv){
     )QSS");
     MainWindow window;window.show();
     if(app.arguments().contains("--smoke")){QApplication::processEvents();return window.smoke()?0:1;}
+    if(app.arguments().contains("--interaction-smoke")){QApplication::processEvents();return window.interactionSmoke()?0:1;}
     if(app.arguments().contains("--animation-smoke")){QApplication::processEvents();return window.animationSmoke()?0:1;}
     const auto args=app.arguments();int captureIndex=args.indexOf("--capture");
     if(captureIndex>=0&&captureIndex+1<args.size()){QApplication::processEvents();return window.capture(args[captureIndex+1])?0:1;}

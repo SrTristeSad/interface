@@ -74,3 +74,16 @@ O limite é de 240 quadros, dimensões de até 4096 px / 16 milhões de pixels e
 O modo usa a composição existente de prévias, imagens importadas, texto e materiais; o motor raster de
 pintura, o editor de vídeo com áudio e codecs embutidos ainda não fazem parte desta implementação.
 Redimensionamento que altera as dimensões é bloqueado no projeto de animação para preservar todos os quadros.
+
+## Comportamento dos controles
+
+- Um clique na ferramenta de desenho a seleciona; o botão de propriedades da barra inferior
+  abre os ajustes correspondentes. Clicar novamente na ferramenta ativa também alterna seus ajustes.
+  Transformar, Filtro e Tela abrem a operação imediatamente. Fechar o filtro restaura a ferramenta anterior.
+- Clicar no número de um campo inteiro ou decimal abre o teclado numérico flutuante, com teclado físico,
+  confirmação, cancelamento por Esc ou clique externo, dígitos, apagar, decimal/sinal conforme o campo
+  e avanço para o próximo valor do mesmo painel. Valores confirmados respeitam os limites originais.
+- Os deslizadores saltam ao ponto clicado; a espessura oferece maior precisão nos tamanhos pequenos.
+  Os botões +/− de ajuste repetem enquanto pressionados. Zoom e rotação mantêm o ponto do cursor fixo.
+- As disposições e o tema anteriores permanecem; `--interaction-smoke` verifica os fluxos com eventos reais
+  de widgets (além dos testes de modelo, animação e interface já existentes).

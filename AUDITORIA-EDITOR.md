@@ -27,3 +27,10 @@ Não há afirmação de paridade completa; esta revisão completa vários painé
 - Projeto separado, faixa de quadros, criação, importação de imagem, duplicação, exclusão, reordenação, duração por quadro, FPS e reprodução (repetir, ida e volta, uma vez). Onion skin configurável.
 - Persistência dos quadros editáveis e parâmetros, APNG nativo, sequência PNG com manifesto e MP4 com FFmpeg externo.
 - Novos testes de timeline e smoke de animação separados. Não inclui motor de pintura raster nem editor de vídeo com áudio.
+
+## Interações dos controles nativos
+- Separação entre escolha da ferramenta e propriedades; menu de propriedades vinculado à ferramenta vigente.
+- Entrada numérica reutilizável para QSpinBox/QDoubleSpinBox com valores exatos, sinal/decimal condicionais, avanço de campo, validação e sincronização de deslizadores.
+- Proteção contra atalhos do editor em campos de texto, clique externo sem aplicar um valor incompleto; retorno ao instrumento anterior após filtros.
+- Intensidade e espessura com passos pequenos e repetição; zoom ancorado no cursor.
+- A referência de comportamento é o manual público do ibisPaint: [seleção e propriedades](https://ibispaint.com/lecture/index.jsp?no=4), [entrada numérica](https://ibispaint.com/newFeature.jsp). Não altera a identidade visual nem implementa o motor raster.
