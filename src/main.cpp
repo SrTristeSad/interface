@@ -288,6 +288,7 @@ class MainWindow : public QMainWindow {
     bool showTips=true,undoMessage=true;
     QColor currentColor=Qt::black,previousColor=Qt::black;
     QVector<QColor> swatches={Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};
+    QVector<int> customBrushes;bool customBrushActive=false;
     QStringList brushes={"Caneta suave","Caneta dura","Caneta com sangramento","Marcador suave","Marcador duro","Marcador desvanecido","Aerógrafo normal","Aerógrafo triangular","Aerógrafo trapézio 20%","Aerógrafo trapézio 40%","Lápis nº 2","Aquarela opaca"};
     LayerWindow* layerWindow=nullptr;
     LayerWindow* optionWindow=nullptr;
@@ -696,6 +697,143 @@ class MainWindow : public QMainWindow {
         l->addLayout(g);l->addStretch();showPanel("Ferramentas",w,columns==1?270:415,Qt::LeftDockWidgetArea);
     }
     void brushPanel(){
+        // Eraser settings are a separate design step; preserve its previous panel.
+        if(activeTool==5){legacyBrushPanel();return;}
+        if(panelToggle("Pincéis"))return;
+        auto* w=block("brushEditor");auto* root=row(w,4,8);
+        auto* library=block("brushLibraryDark");auto* lib=col(library,6,5);root->addWidget(library,37);
+        auto* collections=new QButtonGroup(w);collections->setExclusive(true);auto* collectionRow=row(nullptr,0,4);lib->addLayout(collectionRow);
+        for(int i=0;i<2;++i){auto* b=button(i==0?"Básicos":"Personalizados");b->setObjectName("brushTab");b->setCheckable(true);b->setChecked(i==int(customBrushActive));collections->addButton(b,i);collectionRow->addWidget(b,1);}
+        auto* search=new QLineEdit;search->setPlaceholderText("Buscar pincel");search->setClearButtonEnabled(true);lib->addWidget(search);
+        auto* list=new QListWidget;list->setObjectName("brushCatalog");list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);lib->addWidget(list,1);
+        auto* options=block("panel");auto* opt=col(options,2,6);root->addWidget(options,63);
+        auto* head=row(nullptr,0,5);opt->addLayout(head);
+        auto* name=label(brushes[brushIndex],"section");head->addWidget(name,1);
+        auto* collapse=tool("Ocultar ajustes","chevron-down");collapse->setFixedSize(27,26);collapse->setMinimumSize(27,26);head->addWidget(collapse);
+        auto* preview=new QLabel;preview->setAlignment(Qt::AlignCenter);preview->setMinimumHeight(88);preview->setStyleSheet("background:#f8fafb;border-radius:5px;");opt->addWidget(preview);
+        auto* advanced=block("panel");auto* adv=col(advanced,0,5);opt->addWidget(advanced,1);
+        auto* tabs=new QButtonGroup(w);tabs->setExclusive(true);auto* tabRow=row(nullptr,0,3);adv->addLayout(tabRow);
+        const QStringList names={"Básico","Afinamento","Forma","Variação","Tipo","Dinâmica","Ajustes"};
+        for(int i=0;i<names.size();++i){auto* b=button(names[i]);b->setObjectName("brushTab");b->setCheckable(true);b->setChecked(i==0);tabs->addButton(b,i);tabRow->addWidget(b,1);}
+        auto* scroll=new QScrollArea;scroll->setObjectName("brushScroll");scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);adv->addWidget(scroll,1);
+        auto* params=block("panel");auto* pl=col(params,2,5);scroll->setWidget(params);
+        opt->addWidget(divider());
+        auto* quick=block("panel");auto* ql=col(quick,0,4);opt->addWidget(quick);
+        auto key=[this]{return QString("brush.%1.%2.").arg(customBrushActive?"custom":"basic").arg(brushIndex);};
+        auto defaultSize=[](int i)->double{return i<3?3:i<6?6:i<10?8:i==10?4:15;};
+        auto brushName=[=]{return optionValues.value(key()+"name",brushes[brushIndex]).toString();};
+        auto stroke=[&](int id,double width,int amplitude,QColor color,bool large){
+            QPixmap pm(large?420:150,large?88:24);pm.fill(large?QColor("#f8fafb"):QColor(Qt::transparent));
+            QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+            if(large){for(int y=0;y<pm.height();y+=11)for(int x=0;x<pm.width();x+=11)if((x/11+y/11)%2)p.fillRect(x,y,11,11,QColor("#ebedf0"));}
+            color.setAlpha(std::clamp(amplitude,0,100)*255/100);QPainterPath path;
+            qreal W=pm.width(),H=pm.height();path.moveTo(W*.06,H*.65);path.cubicTo(W*.25,H*.05,W*.61,H*.94,W*.94,H*.28);
+            const qreal penWidth=std::clamp(width,0.5,large?32.0:9.0);
+            if(id==0||id==2||id==3||(id>=6&&id<=9)){QColor edge=color;edge.setAlpha(color.alpha()/5);p.setPen(QPen(edge,penWidth+2,Qt::SolidLine,Qt::RoundCap));p.drawPath(path);}
+            p.setPen(QPen(color,penWidth,Qt::SolidLine,Qt::RoundCap));p.drawPath(path);p.end();return pm;
+        };
+        auto previewStroke=[=]{name->setText(brushName());preview->setPixmap(stroke(brushIndex,sizeBox->value(),opacityBox->value(),ink,true));};
+        auto addQuick=[&](QString title,QString option,double lo,double hi,double step,QString suffix,QDoubleSpinBox* external,QSpinBox* externalInt){
+            auto* r=row(nullptr,0,5);ql->addLayout(r);auto* lbl=label(title);lbl->setMinimumWidth(76);r->addWidget(lbl);
+            auto* minus=tool("Diminuir "+title,"minus");minus->setObjectName("visualStep");minus->setFixedSize(24,26);minus->setMinimumSize(24,26);r->addWidget(minus);
+            auto* v=new QDoubleSpinBox;v->setObjectName("visualValue");v->setRange(lo,hi);v->setDecimals(step<1?1:0);v->setSingleStep(step);v->setSuffix(suffix);v->setButtonSymbols(QAbstractSpinBox::NoButtons);v->setAlignment(Qt::AlignCenter);v->setFixedWidth(68);v->setValue(external?external->value():externalInt->value());r->addWidget(v);
+            auto* sl=new QSlider(Qt::Horizontal);sl->setObjectName("visualSlider");sl->setRange(qRound(lo/step),qRound(hi/step));sl->setValue(qRound(v->value()/step));r->addWidget(sl,1);
+            auto* plus=tool("Aumentar "+title,"plus");plus->setObjectName("visualStep");plus->setFixedSize(24,26);plus->setMinimumSize(24,26);r->addWidget(plus);
+            connect(minus,&QToolButton::clicked,v,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,v,&QDoubleSpinBox::stepUp);
+            connect(sl,&QSlider::valueChanged,v,[=](int i){v->setValue(i*step);});
+            connect(v,&QDoubleSpinBox::valueChanged,w,[=](double n){
+                QSignalBlocker guard(sl);sl->setValue(qRound(n/step));optionValues[key()+option]=n;
+                if(external)external->setValue(n);else externalInt->setValue(qRound(n));previewStroke();
+            });
+            if(external)connect(external,&QDoubleSpinBox::valueChanged,v,&QDoubleSpinBox::setValue);
+            else connect(externalInt,&QSpinBox::valueChanged,v,[=](int i){v->setValue(i);});
+        };
+        addQuick("Espessura","size",.1,1000,.1," px",sizeBox,nullptr);
+        addQuick("Opacidade","opacity",0,100,1,"%",nullptr,opacityBox);
+        auto rebuild=std::make_shared<std::function<void(int)>>();std::weak_ptr<std::function<void(int)>> weakRebuild=rebuild;
+        *rebuild=[=](int tab){
+            replaceVisualBody(params);
+            auto* body=block("panel");auto* c=col(body,0,5);pl->addWidget(body);
+            const QString k=key()+QString::number(tab)+".";
+            auto slider=[&](QString id,QString title,int val=0,int lo=0,int hi=100,QString suffix="%"){return visualSlider(c,k+id,title,lo,hi,val,suffix,previewStroke);};
+            auto check=[&](QString id,QString title,bool val=false){visualToggle(c,k+id,title,val);};
+            auto select=[&](QString id,QString title,QStringList values){auto* form=new QFormLayout;c->addLayout(form);choice(form,k+id,title,values);};
+            auto section=[&](QString title){c->addWidget(divider());c->addWidget(label(title,"section"));};
+            if(tab==0){
+                slider("startSize","Espessura do início");slider("endSize","Espessura do fim");
+                slider("startOpacity","Opacidade do início",100);slider("endOpacity","Opacidade do fim",100);check("fadeEnd","Forçar afinamento no fim");
+            }else if(tab==1){
+                select("blurShape","Forma de desfoque",{"Desativada","Suave"});slider("blur","Grau de desfoque");slider("begin","Desfoque inicial");slider("middle","Desfoque intermediário");slider("end","Desfoque final");slider("jitter","Variação de desfoque");check("customFade","Afinamento personalizado");
+            }else if(tab==2){
+                select("pattern","Padrão do pincel",{"Redondo","Elíptico","Texturizado"});slider("spacing","Espaçamento",5,1,200);slider("patternOpacity","Opacidade do padrão",100);
+                check("saturation","Limitar acúmulo de opacidade",true);check("decrease","Reduzir opacidade");slider("angle","Ângulo inicial",0,-180,180,"°");
+                check("rotation","Acompanhar rotação");slider("aspect","Proporção",0,-100,100);check("aa","Suavização de bordas",true);check("separate","Separar traços",true);
+                slider("dots","Pontos");check("addOpacity","Somar opacidade");check("constantOpacity","Opacidade constante");check("less3","Espaçamento abaixo de 3 px");check("msaa","Borda de alta qualidade (MSAA)");
+                check("ellipseCenter","Vincular centro à régua elíptica");check("billboard","Billboard na régua de matriz");check("fixedThickness","Espessura fixa");check("perspective","Matriz em perspectiva");check("max30","Limitar espaçamento acima de 30 px");
+            }else if(tab==3){
+                slider("pos","Variação de posição");slider("size","Variação de espessura");slider("opacity","Variação de opacidade");slider("spacing","Variação de espaçamento");slider("angle","Variação de ângulo");
+                check("scatter","Dispersão");check("absolute","Tamanho absoluto das partículas");slider("particle","Tamanho da partícula",5,1,100," px");slider("density","Densidade",100);slider("deviation","Desvio das partículas",0,-100,100);check("center","Ângulo baseado no centro");
+            }else if(tab==4){
+                auto* form=new QFormLayout;c->addLayout(form);auto* type=new QComboBox;type->addItems({"Mono","Água","Duplo","Cor"});type->setCurrentIndex(std::clamp(optionValues.value(k+"type",0).toInt(),0,3));form->addRow("Tipo de pincel",type);
+                connect(type,&QComboBox::currentIndexChanged,body,[=](int i){optionValues[k+"type"]=i;if(auto f=weakRebuild.lock())(*f)(4);});
+                const int t=type->currentIndex();
+                if(t==0)check("separate","Separar traços",true);
+                if(t==1){slider("mix","Mistura de cores");slider("wet","Umidade");slider("drag","Arrasto");}
+                if(t==2){check("shadowColor","Selecionar cor da sombra");colorField(form,k+"bodyColor","Cor do corpo");check("absoluteShadow","Tamanho absoluto da sombra");slider("shadowSize","Tamanho da sombra");slider("shadowAngle","Ângulo da sombra",0,-180,180,"°");slider("shadowDistance","Distância da sombra");check("shadowTexture","Textura na sombra");}
+                section("Textura");select("texture","Padrão de textura",{"Desativado","Papel","Grão"});slider("textureOpacity","Opacidade da textura",100);slider("lower","Limite inferior da textura");check("absTexture","Tamanho absoluto da textura");slider("scale","Escala da textura",100,1,300);slider("textureAngle","Ângulo da textura",0,-180,180,"°");slider("moving","Movimento da textura");check("textureAA","Suavizar textura",true);check("invert","Inverter textura");
+            }else if(tab==5){
+                slider("speedSize","Velocidade — espessura",0,-100,100);slider("speedOpacity","Velocidade — opacidade",0,-100,100);slider("speedBlur","Velocidade — desfoque",0,-100,100);
+                section("Pressão");slider("pressureSize","Pressão — espessura",100,-100,100);slider("pressureOpacity","Pressão — opacidade",0,-100,100);slider("pressureBlur","Pressão — desfoque",0,-100,100);
+            }else{
+                slider("min","Espessura mínima",0,0,1000," px");slider("max","Espessura máxima",1000,1,1000," px");
+                select("blend","Modo de mesclagem",blendModes);auto* form=new QFormLayout;c->addLayout(form);auto* rename=new QLineEdit(brushName());form->addRow("Nome do pincel",rename);
+                connect(rename,&QLineEdit::editingFinished,body,[=]{auto n=rename->text().trimmed();if(!n.isEmpty()){optionValues[key()+"name"]=n;previewStroke();}});
+                check("stabilizer","Estabilizador personalizado");check("lock","Bloquear configurações do pincel");
+                auto* reset=button("Restaurar configurações","undo-2");c->addWidget(reset);connectButton(reset,[=]{
+                    const auto prefix=key();for(auto it=optionValues.begin();it!=optionValues.end();){if(it.key().startsWith(prefix))it=optionValues.erase(it);else ++it;}
+                    sizeBox->setValue(defaultSize(brushIndex));opacityBox->setValue(100);previewStroke();if(auto f=weakRebuild.lock())(*f)(6);
+                });
+            }
+            c->addStretch(1);
+        };
+        auto selectBrush=[=](int i,bool custom){
+            optionValues[key()+"size"]=sizeBox->value();optionValues[key()+"opacity"]=opacityBox->value();
+            brushIndex=i;customBrushActive=custom;sizeBox->setValue(optionValues.value(key()+"size",defaultSize(i)).toDouble());opacityBox->setValue(optionValues.value(key()+"opacity",100).toInt());
+            updateBrushPreview();brushDock->setToolTip(brushName()+" · selecionar pincel");previewStroke();(*rebuild)(tabs->checkedId());
+        };
+        auto populate=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakPopulate=populate;
+        *populate=[=]{
+            QSignalBlocker guard(list);list->clear();const bool custom=collections->checkedId()==1;
+            for(int i=0;i<brushes.size();++i){
+                if(custom&&!customBrushes.contains(i))continue;
+                const QString prefix=QString("brush.%1.%2.").arg(custom?"custom":"basic").arg(i);
+                const QString n=optionValues.value(prefix+"name",brushes[i]).toString();
+                if(!n.contains(search->text(),Qt::CaseInsensitive))continue;
+                auto* item=new QListWidgetItem(list);item->setData(Qt::UserRole,i);item->setSizeHint(QSize(0,44));
+                auto* cell=block("brushCatalogCell");auto* line=row(cell,3,4);
+                auto* add=tool(custom?"Remover personalizado":"Adicionar aos personalizados",custom?"minus":"plus");add->setFixedSize(24,28);add->setMinimumSize(24,28);line->addWidget(add);
+                auto* sample=block("panel");sample->setAttribute(Qt::WA_TransparentForMouseEvents,true);auto* sampleLayout=col(sample,0,1);
+                auto* image=new QLabel;image->setPixmap(stroke(i,defaultSize(i),100,QColor("#edf2f7"),false));image->setFixedHeight(22);sampleLayout->addWidget(image);
+                auto* title=label(n);title->setStyleSheet("font-size:10px;");sampleLayout->addWidget(title);line->addWidget(sample,1);
+                auto* value=label(QString::number(optionValues.value(prefix+"size",defaultSize(i)).toDouble(),'f',1));value->setAttribute(Qt::WA_TransparentForMouseEvents,true);line->addWidget(value);
+                auto* edit=tool("Configurações","chevron-left");edit->setText("›");edit->setIcon(QIcon());edit->setToolButtonStyle(Qt::ToolButtonTextOnly);edit->setFixedSize(24,28);edit->setMinimumSize(24,28);line->addWidget(edit);
+                list->setItemWidget(item,cell);if(i==brushIndex&&custom==customBrushActive)list->setCurrentItem(item);
+                connectButton(edit,[=]{list->setCurrentItem(item);advanced->show();collapse->setToolTip("Ocultar ajustes");});
+                connectButton(add,[=]{
+                    if(custom){customBrushes.removeAll(i);if(customBrushActive&&brushIndex==i)selectBrush(i,false);}
+                    else if(!customBrushes.contains(i)){customBrushes.append(i);const QString dest=QString("brush.custom.%1.").arg(i);const auto snapshot=optionValues;for(auto it=snapshot.cbegin();it!=snapshot.cend();++it)if(it.key().startsWith(prefix))optionValues[dest+it.key().mid(prefix.size())]=it.value();}
+                    if(auto f=weakPopulate.lock())(*f)();
+                });
+            }
+        };
+        connect(tabs,&QButtonGroup::idClicked,w,[=](int i){(*rebuild)(i);});
+        connect(collections,&QButtonGroup::idClicked,w,[=](int){(*populate)();});
+        connect(search,&QLineEdit::textChanged,w,[=]{(*populate)();});
+        connect(list,&QListWidget::currentItemChanged,w,[=](QListWidgetItem* item){if(item)selectBrush(item->data(Qt::UserRole).toInt(),collections->checkedId()==1);});
+        connectButton(collapse,[=]{advanced->setVisible(advanced->isHidden());collapse->setToolTip(advanced->isHidden()?"Mostrar ajustes":"Ocultar ajustes");});
+        (*populate)();(*rebuild)(0);previewStroke();showPanel("Pincéis",w,880,Qt::LeftDockWidgetArea);
+    }
+    void legacyBrushPanel(){
         if(panelToggle("Pincéis"))return;
         auto* w=block("panel");auto* l=row(w,10,10);auto* library=block("brushLibrary");auto* lib=col(library,10,7);
         auto* tabs=new QComboBox;tabs->addItems({"Básicos","Personalizados","Online"});lib->addWidget(tabs);
@@ -1570,6 +1708,17 @@ int main(int argc,char** argv){
       QListWidget { background:#111d2e; border:1px solid #43536a; border-radius:5px; padding:3px; outline:none; }
       QListWidget::item { padding:7px; border-radius:4px; }
       QListWidget::item:selected { background:#45536c; border:1px solid #ff806c; color:#ffffff; }
+      #brushEditor, #brushEditor #panel, #brushEditor QLabel, #brushEditor QSlider { background:transparent; }
+      #brushLibraryDark { background:#192331; border-radius:6px; }
+      #brushEditor #brushCatalog { background:transparent; border:0; padding:2px; }
+      #brushEditor #brushCatalog::item { background:#293645; border:0; padding:1px; border-radius:4px; }
+      #brushEditor #brushCatalog::item:selected { background:#526b83; }
+      #brushEditor #brushCatalogCell, #brushEditor #brushScroll, #brushEditor #brushScroll QWidget#panel { background:transparent; border:0; }
+      #brushEditor QPushButton#brushTab { background:#243449; color:#edf2f7; border:0; padding:6px 3px; font-size:11px; border-radius:4px; }
+      #brushEditor QPushButton#brushTab:checked { background:#526b83; color:white; }
+      #optionWindow #brushEditor #visualSlider::handle:horizontal { width:10px; height:10px; margin:-2px 0; border:0; border-radius:5px; background:#f5f7fa; }
+      #optionWindow #brushEditor #visualSlider::groove:horizontal { height:6px; background:#6c7a8d; border-radius:3px; }
+      #optionWindow #brushEditor #visualSlider::sub-page:horizontal { background:#b2c5d7; border-radius:3px; }
       #brushLibrary,#brushList { background:#f2f5f8; color:#172336; border-radius:7px; }
       #brushList::item:selected { background:#ffd9cf; color:#172336; }
       #layerCell { background:transparent; }
