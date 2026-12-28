@@ -1167,7 +1167,7 @@ class MainWindow : public QMainWindow {
         if(previousMode!=nextMode&&sizeBox&&opacityBox){
             const QString previous=strokeProfileKey(previousMode);
             optionValues[previous+"size"]=sizeBox->value();optionValues[previous+"opacity"]=opacityBox->value();
-            if(activePanel=="Pincéis"||activePanel=="Borrachas"||activePanel=="Borrar"||activePanel=="Desfoque"||activePanel=="Caneta especial")closePanel();
+            if(activePanel=="Pincéis"||activePanel=="Borrachas"||activePanel=="Borrar"||activePanel=="Desfoque"||activePanel=="Caneta especial"||activePanel=="Estabilizador")closePanel();
             const QString next=strokeProfileKey(nextMode);
             const int index=strokeTipIndex(nextMode);
             sizeBox->setValue(optionValues.value(next+"size",strokeDefaultSize(nextMode,index)).toDouble());
@@ -1420,7 +1420,7 @@ class MainWindow : public QMainWindow {
                 slider("startSize","Espessura do início",eraser?70:0);slider("endSize","Espessura do fim",eraser?70:0);
                 slider("startOpacity","Opacidade do início",eraser?1:100);slider("endOpacity","Opacidade do fim",100);check("fadeEnd","Forçar afinamento no fim");
             }else if(tab==1){
-                select("blurShape","Forma de desfoque",{"Desativada","Suave"});slider("blur","Grau de desfoque");slider("begin","Desfoque inicial");slider("middle","Desfoque intermediário");slider("end","Desfoque final");slider("jitter","Variação de desfoque");check("customFade","Afinamento personalizado");
+                select("blurShape","Forma de desfoque",{"Desativada","Suave"});slider("blur","Grau de desfoque");slider("begin","Desfoque inicial");slider("middle","Desfoque intermediário");slider("end","Desfoque final");slider("jitter","Variação de desfoque");buildStrokeControls(c,key(),true,false,previewStroke);
             }else if(tab==2){
                 select("pattern",softTool?"Padrão da ponta":eraser?"Padrão da borracha":"Padrão do pincel",{"Redondo","Elíptico","Texturizado"});slider("spacing","Espaçamento",5,1,200);slider("patternOpacity","Opacidade do padrão",100);
                 if(!softTool)check("saturation","Limitar acúmulo de opacidade",true);check("decrease","Reduzir opacidade");slider("angle","Ângulo inicial",0,-180,180,"°");
@@ -1448,7 +1448,7 @@ class MainWindow : public QMainWindow {
                 slider("min","Espessura mínima",0,0,1000," px");slider("max","Espessura máxima",1000,1,1000," px");
                 if(!textured)select("blend","Modo de mesclagem",blendModes);auto* form=new QFormLayout;c->addLayout(form);auto* rename=new QLineEdit(brushName());form->addRow(softTool?"Nome da ponta":eraser?"Nome da borracha":"Nome do pincel",rename);
                 connect(rename,&QLineEdit::editingFinished,body,[=]{auto n=rename->text().trimmed();if(!n.isEmpty()){optionValues[key()+"name"]=n;previewStroke();}});
-                check("stabilizer","Estabilizador personalizado");if(!textured)check("lock","Bloquear configurações do pincel");
+                buildStrokeControls(c,key(),false,false,previewStroke);if(!textured)check("lock","Bloquear configurações do pincel");
                 auto* reset=button("Restaurar configurações","undo-2");c->addWidget(reset);connectButton(reset,[=]{
                     const auto prefix=key();for(auto it=optionValues.begin();it!=optionValues.end();){if(it.key().startsWith(prefix))it=optionValues.erase(it);else ++it;}
                     sizeBox->setValue(defaultSize((*selectedIndex)));opacityBox->setValue(100);previewStroke();if(auto f=weakRebuild.lock())(*f)(6);
@@ -2058,17 +2058,113 @@ class MainWindow : public QMainWindow {
         if(category==9){p.setPen(QPen(QColor("#c9e5fc"),1));for(int j=0;j<18;++j){int x=(j*37)%112,y=(j*29)%72;p.drawLine(x,y,x-5,y+12);}}
         return pm;
     }
+    QString strokeOverrideKey(const QString& profile,bool fade) const {
+        return profile+(fade?"1.customFade":"6.stabilizer");
+    }
+    QString effectiveStrokePrefix(const QString& profile,bool fade) const {
+        const QString suffix=fade?"fade.":"stabilizer.";
+        return optionValues.value(strokeOverrideKey(profile,fade),false).toBool()?profile+suffix:"stroke."+suffix;
+    }
+    void setStrokeOverride(const QString& profile,bool fade,bool enabled){
+        const QString suffix=fade?"fade.":"stabilizer.";
+        const QMap<QString,QVariant> defaults=fade
+            ?QMap<QString,QVariant>{{"force",false},{"start",40},{"end",40},{"shape",0}}
+            :QMap<QString,QVariant>{{"method",0},{"legacy",false},{"constant",0},{"fast",0},{"legacyStrength",0},{"afterStrength",0}};
+        if(enabled){
+            for(auto it=defaults.cbegin();it!=defaults.cend();++it){
+                const QString key=profile+suffix+it.key();
+                if(!optionValues.contains(key))optionValues[key]=optionValues.value("stroke."+suffix+it.key(),it.value());
+            }
+        }
+        optionValues[strokeOverrideKey(profile,fade)]=enabled;
+    }
+    // Both the toolbar and brush tabs use the same independent stabilization/fade profiles.
+    void buildStrokeControls(QVBoxLayout* root,const QString& profile,bool fade,bool toolbar,std::function<void()> changed={}){
+        auto* overrideCheck=new QCheckBox(toolbar?"Aplicar ao pincel atual":fade?"Afinamento personalizado":"Estabilizador personalizado");
+        overrideCheck->setObjectName(fade?"fadeOverride":"stabilizerOverride");
+        overrideCheck->setChecked(optionValues.value(strokeOverrideKey(profile,fade),false).toBool());root->addWidget(overrideCheck);
+        auto* host=block("panel");auto* detail=col(host,0,4);root->addWidget(host);
+        auto rebuild=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weak=rebuild;
+        *rebuild=[=]{
+            replaceVisualBody(host);
+            if(!toolbar&&!overrideCheck->isChecked())return;
+            const QString prefix=effectiveStrokePrefix(profile,fade);
+            auto* child=block("panel");auto* c=col(child,0,5);detail->addWidget(child);
+            auto refresh=[=]{if(auto f=weak.lock())(*f)();if(changed)changed();};
+            auto toggle=[=](QString id,QString title,bool initial){
+                auto* box=new QCheckBox(title);box->setObjectName(fade?"forceFade":"legacyStabilization");
+                box->setChecked(optionValues.value(prefix+id,initial).toBool());c->addWidget(box);
+                connect(box,&QCheckBox::toggled,child,[=](bool v){optionValues[prefix+id]=v;refresh();});
+            };
+            auto pair=[=](QString id,QString title,QString left,QString right,bool rebuildOnChange){
+                auto* form=new QFormLayout;c->addLayout(form);auto* buttons=block("panel");auto* line=row(buttons,0,4);
+                auto* group=new QButtonGroup(buttons);group->setObjectName(fade?"fadeShape":"stabilizerMethod");
+                for(int i=0;i<2;++i){
+                    auto* b=new QPushButton(i?right:left);b->setCheckable(true);b->setObjectName("strokeChoice");b->setChecked(optionValues.value(prefix+id,0).toInt()==i);
+                    group->addButton(b,i);line->addWidget(b,1);
+                }
+                form->addRow(title,buttons);
+                connect(group,&QButtonGroup::idClicked,child,[=](int i){optionValues[prefix+id]=i;if(rebuildOnChange)refresh();else if(changed)changed();});
+            };
+            auto strength=[=](QString id,QString title,int max){
+                auto* v=visualSlider(c,prefix+id,title,0,max,0,{},changed);v->setSpecialValueText("OFF");v->setObjectName("stroke."+id);v->setProperty("strokeValue",true);
+            };
+            if(fade){
+                toggle("force","Forçar afinamento",false);
+                auto* settings=block("panel");auto* lengths=col(settings,0,4);c->addWidget(settings);
+                auto* startValue=visualSlider(lengths,prefix+"start","Comprimento inicial",0,100,40,"%",changed);startValue->setObjectName("stroke.fadeStart");startValue->setProperty("strokeValue",true);
+                auto* endValue=visualSlider(lengths,prefix+"end","Comprimento final",0,100,40,"%",changed);endValue->setObjectName("stroke.fadeEnd");endValue->setProperty("strokeValue",true);
+                const bool enabled=optionValues.value(prefix+"force",false).toBool();
+                settings->setEnabled(enabled);
+                if(enabled)pair("shape","Forma","Suave","Linear",false);
+            }else{
+                pair("method","Método","Tempo real","Após o traço",true);
+                const bool after=optionValues.value(prefix+"method",0).toInt()==1;
+                if(after)strength("afterStrength","Estabilização",10);
+                else{
+                    const bool legacy=optionValues.value(prefix+"legacy",false).toBool();
+                    if(legacy)strength("legacyStrength","Estabilização",10);
+                    else{strength("constant","Constante",100);strength("fast","Traços rápidos",100);}
+                    toggle("legacy","Usar estabilização anterior",false);
+                }
+            }
+        };
+        connect(overrideCheck,&QCheckBox::toggled,host,[=](bool enabled){setStrokeOverride(profile,fade,enabled);(*rebuild)();if(changed)changed();});
+        (*rebuild)();
+    }
+    QPixmap strokeControlSample(const QString& profile) const {
+        const QString sp=effectiveStrokePrefix(profile,false),fp=effectiveStrokePrefix(profile,true);
+        const bool after=optionValues.value(sp+"method",0).toInt()==1,legacy=optionValues.value(sp+"legacy",false).toBool();
+        const double constant=after?optionValues.value(sp+"afterStrength",0).toInt()/10.0:legacy?optionValues.value(sp+"legacyStrength",0).toInt()/10.0:optionValues.value(sp+"constant",0).toInt()/100.0;
+        const double fast=after||legacy?0.0:optionValues.value(sp+"fast",0).toInt()/100.0;
+        const bool fade=optionValues.value(fp+"force",false).toBool(),linear=optionValues.value(fp+"shape",0).toInt()==1;
+        const double start=optionValues.value(fp+"start",40).toInt()/100.0,end=optionValues.value(fp+"end",40).toInt()/100.0;
+        QPixmap pm(340,62);pm.fill(QColor("#1b283a"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+        auto base=[](double x){return 31+15*std::sin(x*.036);};
+        auto noise=[](double x){return 4*std::sin(x*.81);};
+        QPainterPath raw;raw.moveTo(13,base(13)+noise(13));
+        for(int x=14;x<=327;++x)raw.lineTo(x,base(x)+noise(x));
+        p.setPen(QPen(QColor("#91a4ba"),1,Qt::DashLine));p.drawPath(raw);
+        QPointF previous;
+        for(int x=13;x<=327;++x){
+            const double t=(x-13)/314.0,speed=.2+.8*t;
+            const double strength=std::clamp(constant+(1-constant)*fast*speed,0.0,1.0);
+            QPointF pt(x,base(x)+(1-strength)*noise(x));
+            double width=1.0;
+            if(fade){if(start>0)width=std::min(width,t/start);if(end>0)width=std::min(width,(1-t)/end);if(!linear)width=width*width*(3-2*width);}
+            if(x>13){p.setPen(QPen(QColor("#f4f7fb"),std::max(.2,4.0*width),Qt::SolidLine,Qt::RoundCap));p.drawLine(previous,pt);}
+            previous=pt;
+        }
+        return pm;
+    }
     void stabilizerPanel(){
-        if(panelToggle("Estabilizador"))return;auto* w=block("panel");auto* l=col(w,9,9);
-        auto* sample=new QLabel;sample->setAlignment(Qt::AlignCenter);sample->setMinimumHeight(66);l->addWidget(sample);
-        auto repaint=[=]{QPixmap pm(320,65);pm.fill(QColor("#1b283a"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);p.setPen(QPen(QColor("#9aadc1"),1,Qt::DashLine));QPainterPath rough;rough.moveTo(13,38);for(int x=20;x<306;x+=7)rough.lineTo(x,32+18*sin(x*.035)+4*sin(x*.75));p.drawPath(rough);
-            p.setPen(QPen(QColor("#f4f7fb"),3,Qt::SolidLine,Qt::RoundCap));QPainterPath smooth;smooth.moveTo(13,38);double amount=optionValues.value("stroke.stabilize",0).toInt()/30.0;
-            for(int x=20;x<306;x+=7)smooth.lineTo(x,32+18*sin(x*.035)+4*(1-amount)*sin(x*.75));p.drawPath(smooth);sample->setPixmap(pm);};
-        visualSlider(l,"stroke.stabilize","Estabilização",0,30,0,{},repaint);repaint();
-        auto* form=new QFormLayout;l->addLayout(form);choice(form,"stroke.mode","Método",{"Durante o traço","Após o traço"});visualToggle(l,"stroke.forceFade","Forçar afinamento");
-        visualSlider(l,"stroke.start","Início",0,100,0,"%");visualSlider(l,"stroke.end","Fim",0,100,0,"%");
-        l->addWidget(label("Traçado","section"));tiles(l,"stroke.shape",{"Livre","Reta","Retângulo","Círculo","Elipse","Polígono","Bézier","Polilinha"},"shape",4,0,{},QVector<int>{10,0,1,3,4,5,8,9});
-        visualFinish(l);showPanel("Estabilizador",w,440);
+        if(panelToggle("Estabilizador"))return;auto* w=block("panel");auto* l=col(w,9,7);
+        const QString profile=strokeProfileKey(strokeModeForTool(activeTool));
+        auto* sample=new QLabel;sample->setAlignment(Qt::AlignCenter);sample->setMinimumHeight(62);sample->setToolTip("Prévia ilustrativa da suavização e do afinamento");l->addWidget(sample);
+        auto repaint=[=]{sample->setPixmap(strokeControlSample(profile));};
+        buildStrokeControls(l,profile,false,true,repaint);
+        l->addWidget(divider());l->addWidget(label("Afinamento","section"));buildStrokeControls(l,profile,true,true,repaint);
+        repaint();visualFinish(l);showPanel("Estabilizador",w,410);
     }
     void shapePanel(){
         if(panelToggle("Formas"))return;auto* w=block("panel");auto* l=col(w,9,8);
@@ -3042,6 +3138,30 @@ public:
         if(contentsLayerSelection){if(!eyedropperLayerTarget->isVisible())return false;eyedropperLayerTarget->click();if(document.active!=imageLayer)return false;}
         selectTool(4);if(canvas->eyedropperActive||activePanel=="Conta-gotas"||!canvas->brushQuickEyedropper)return false;
         currentColor=Qt::black;updateSwatch();
+        stabilizerPanel();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        const QString stabProfile=strokeProfileKey(4);
+        auto* constant=optionWindow->findChild<QSpinBox*>("stroke.constant");
+        auto* method=optionWindow->findChild<QButtonGroup*>("stabilizerMethod");
+        auto* customStab=optionWindow->findChild<QCheckBox*>("stabilizerOverride");
+        auto* customFade=optionWindow->findChild<QCheckBox*>("fadeOverride");
+        if(!constant||!method||!customStab||!customFade)return false;
+        constant->setValue(25);customStab->setChecked(true);QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        constant=optionWindow->findChild<QSpinBox*>("stroke.constant");
+        if(!constant||constant->value()!=25||customFade->isChecked())return false;
+        constant->setValue(74);
+        if(optionValues.value("stroke.stabilizer.constant").toInt()!=25||optionValues.value(stabProfile+"stabilizer.constant").toInt()!=74)return false;
+        method=optionWindow->findChild<QButtonGroup*>("stabilizerMethod");method->button(1)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(!optionWindow->findChild<QSpinBox*>("stroke.afterStrength")||optionWindow->findChild<QSpinBox*>("stroke.fast"))return false;
+        customFade->setChecked(true);QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto* force=optionWindow->findChild<QCheckBox*>("forceFade");if(!force)return false;
+        force->setChecked(true);QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto* fadeStart=optionWindow->findChild<QSpinBox*>("stroke.fadeStart");
+        if(!fadeStart||!fadeStart->isEnabled()||!optionWindow->findChild<QButtonGroup*>("fadeShape"))return false;
+        fadeStart->setValue(58);
+        if(optionValues.value(stabProfile+"fade.start").toInt()!=58||optionValues.value("stroke.fade.start",40).toInt()!=40)return false;
+        customStab->setChecked(false);QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(!customFade->isChecked()||!optionWindow->findChild<QSpinBox*>("stroke.constant"))return false;
+        closePanel();
         if(!applyCanvasQuick(6)||document.width!=24||document.height!=32||canvas->sourceImage.size()!=QSize(24,32))return false;
         if(canvas->samplePatch(QPointF(0,0),false).pixelColor(4,4)!=QColor(Qt::blue))return false;
         if(!applyCanvasQuick(3)||document.width!=32||document.height!=24)return false;
@@ -3308,7 +3428,9 @@ int main(int argc,char** argv){
       #optionWindow #effectGrid { background:#192331; border:0; padding:3px; border-radius:5px; }
       #optionWindow #effectGrid::item { padding:2px; border:1px solid transparent; color:#e9eff8; font-size:11px; }
       #optionWindow #effectGrid::item:selected { background:#42566d; border:1px solid #9dbbd8; }
-      #optionWindow #visualValue, #optionWindow #visualValue QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
+      #optionWindow QPushButton#strokeChoice { background:#243449; color:#edf2f7; padding:6px 4px; border:1px solid #405269; border-radius:4px; }
+      #optionWindow QPushButton#strokeChoice:checked { background:#526b83; color:white; border-color:#a2bbd4; }
+      #optionWindow #visualValue, #optionWindow #visualValue QLineEdit, #optionWindow QSpinBox[strokeValue="true"], #optionWindow QSpinBox[strokeValue="true"] QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
       #optionWindow #visualStep { background:transparent; border:0; }
       #optionWindow #visualSlider::groove:horizontal { height:6px; background:#111a26; border-radius:3px; }
       #optionWindow #visualSlider::sub-page:horizontal { background:#9bb4d0; border-radius:3px; }
