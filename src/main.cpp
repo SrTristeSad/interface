@@ -1084,12 +1084,54 @@ class MainWindow : public QMainWindow {
     }
     void fillPanel(bool wand){
         if(wand){wandPanel();return;}
-        const QString k="bucket.";configPanel(wand?"Varinha mágica":"Balde",365,[this,k,wand](auto* f,auto*){
-        choice(f,k+"target","Referência",{"Camada atual","Todas as camadas","Camada de referência"});
-        choice(f,k+"mode","Modo",wand?QStringList{"Substituir","Adicionar","Subtrair"}:QStringList{"Preencher","Apagar","Preencher região","Apagar região"});
-        number(f,k+"tolerance","Tolerância",0,100,15,"%");number(f,k+"expand","Expansão",-20,100,0," px");number(f,k+"gap","Fechar lacunas",0,100,0," px");
-        flag(f,k+"aa","Suavização",true);flag(f,k+"unpainted","Reconhecer áreas não pintadas");flag(f,k+"continuous","Contínuo",true);
-    });}
+        if(panelToggle("Balde"))return;
+        auto* w=block("panel");auto* l=col(w,9,9);
+        auto* modes=row(nullptr,0,5);l->addLayout(modes);
+        auto* group=new QButtonGroup(w);group->setExclusive(true);
+        const QStringList names={"Preenchimento","Preenchimento\nenvolvente","Apagador\nenvolvente"};
+        const QStringList glyphs={"paint-bucket","lasso","eraser"};
+        const int selected=std::clamp(optionValues.value("bucket.mode",0).toInt(),0,2);
+        for(int i=0;i<names.size();++i){
+            auto* b=tool(names[i],glyphs[i]);b->setText(names[i]);b->setObjectName("visualTile");
+            b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);b->setIconSize({25,25});
+            b->setCheckable(true);b->setChecked(i==selected);b->setMinimumSize(108,64);
+            b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            group->addButton(b,i);modes->addWidget(b,1);
+        }
+        connect(group,&QButtonGroup::idClicked,w,[this](int i){optionValues["bucket.mode"]=i;});
+        l->addWidget(divider());
+        // Keep fractional expansion values without rounding to whole pixels.
+        auto addSlider=[&](QString key,QString caption,double lo,double hi,double initial,double step,QString suffix){
+            l->addWidget(label(caption));auto* controls=row(nullptr,0,7);l->addLayout(controls);
+            auto* minus=tool("Diminuir "+caption,"minus");minus->setObjectName("visualStep");minus->setFixedSize(24,27);controls->addWidget(minus);
+            auto* value=new QDoubleSpinBox;value->setObjectName("visualValue");value->setAccessibleName(caption);
+            value->setDecimals(step<1?1:0);value->setRange(lo,hi);value->setSingleStep(step);value->setSuffix(suffix);
+            value->setButtonSymbols(QAbstractSpinBox::NoButtons);value->setAlignment(Qt::AlignCenter);value->setFixedWidth(66);
+            value->setValue(optionValues.value(key,initial).toDouble());controls->addWidget(value);
+            auto* slider=new QSlider(Qt::Horizontal);slider->setObjectName("visualSlider");slider->setRange(qRound(lo/step),qRound(hi/step));
+            slider->setValue(qRound(value->value()/step));controls->addWidget(slider,1);
+            auto* plus=tool("Aumentar "+caption,"plus");plus->setObjectName("visualStep");plus->setFixedSize(24,27);controls->addWidget(plus);
+            connect(minus,&QToolButton::clicked,value,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,value,&QDoubleSpinBox::stepUp);
+            connect(slider,&QSlider::valueChanged,value,[=](int v){value->setValue(v*step);});
+            connect(value,&QDoubleSpinBox::valueChanged,w,[=](double v){QSignalBlocker block(slider);slider->setValue(qRound(v/step));optionValues[key]=v;});
+            return value;
+        };
+        auto* strength=addSlider("bucket.tolerance","Força",0,100,5,1,"%");
+        auto* expansion=addSlider("bucket.expand","Expansão",-10,20,1.5,.5," px");
+        l->addWidget(divider());
+        auto addCheck=[&](QString key,QString caption,bool initial){
+            auto* check=new QCheckBox(caption);check->setChecked(optionValues.value(key,initial).toBool());l->addWidget(check);
+            connect(check,&QCheckBox::toggled,check,[this,key](bool v){optionValues[key]=v;});return check;
+        };
+        auto* unpainted=addCheck("bucket.unpainted","Reconhecimento não pintado",true);
+        auto* gaps=addCheck("bucket.gapRecognition","Reconhecimento de lacunas",false);
+        auto* continuous=addCheck("bucket.continuous","Preenchimento contínuo",false);
+        auto* underside=addCheck("bucket.underside","Preenchimento por baixo da linha",false);
+        showPanel("Balde",w,480,Qt::RightDockWidgetArea,[=]{
+            group->button(0)->click();strength->setValue(5);expansion->setValue(1.5);
+            unpainted->setChecked(true);gaps->setChecked(false);continuous->setChecked(false);underside->setChecked(false);
+        });
+    }
     void lassoPanel(){configPanel("Laço",330,[this](auto* f,auto*){
         choice(f,"lasso.shape","Forma",{"Livre","Poligonal","Retangular","Elíptica"});choice(f,"lasso.mode","Modo",{"Substituir","Adicionar","Subtrair","Interseção"});flag(f,"lasso.aa","Suavização",true);number(f,"lasso.feather","Suavizar borda",0,100,0," px");
     });}
