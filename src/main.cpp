@@ -1132,9 +1132,43 @@ class MainWindow : public QMainWindow {
             unpainted->setChecked(true);gaps->setChecked(false);continuous->setChecked(false);underside->setChecked(false);
         });
     }
-    void lassoPanel(){configPanel("Laço",330,[this](auto* f,auto*){
-        choice(f,"lasso.shape","Forma",{"Livre","Poligonal","Retangular","Elíptica"});choice(f,"lasso.mode","Modo",{"Substituir","Adicionar","Subtrair","Interseção"});flag(f,"lasso.aa","Suavização",true);number(f,"lasso.feather","Suavizar borda",0,100,0," px");
-    });}
+    void lassoPanel(){
+        if(panelToggle("Laço"))return;
+        auto* w=block("panel");auto* l=col(w,9,9);
+        auto* modes=row(nullptr,0,5);l->addLayout(modes);
+        auto* group=new QButtonGroup(w);group->setExclusive(true);
+        auto makeTile=[&](QString name,QString glyph,QIcon custom=QIcon()){
+            auto* b=tool(name,glyph);if(!custom.isNull())b->setIcon(custom);
+            b->setObjectName("visualTile");b->setText(name);b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            b->setIconSize({25,25});b->setMinimumSize(100,64);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            return b;
+        };
+        auto selectionIcon=[](bool add){
+            QPixmap pm(64,64);pm.fill(Qt::transparent);QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor("#edf2f7"),3,Qt::DashLine,Qt::RoundCap,Qt::RoundJoin));p.drawRoundedRect(QRectF(9,9,46,46),3,3);
+            p.setPen(QPen(QColor("#edf2f7"),4,Qt::SolidLine,Qt::RoundCap));
+            if(add){p.drawLine(23,32,41,32);p.drawLine(32,23,32,41);}
+            else{p.drawLine(24,24,40,40);p.drawLine(40,24,24,40);}
+            p.end();return QIcon(pm);
+        };
+        const QStringList names={"Definir","Adicionar","Subtrair"};
+        const QStringList glyphs={"square-dashed","plus","eraser"};
+        const int selected=std::clamp(optionValues.value("lasso.mode",1).toInt(),0,2);
+        for(int i=0;i<names.size();++i){
+            auto* b=makeTile(names[i],glyphs[i],i==1?selectionIcon(true):QIcon());b->setCheckable(true);b->setChecked(i==selected);
+            group->addButton(b,i);modes->addWidget(b,1);
+        }
+        connect(group,&QButtonGroup::idClicked,w,[this](int i){optionValues["lasso.mode"]=i;});
+        l->addWidget(divider());
+        auto* actions=row(nullptr,0,5);l->addLayout(actions);
+        auto* transform=makeTile("Transformar","move");auto* invert=makeTile("Inverter","square-dashed",panelIcon("invert-color"));
+        auto* clear=makeTile("Limpar","square-dashed",selectionIcon(false));
+        for(auto* b:{transform,invert,clear}){b->setMinimumHeight(57);actions->addWidget(b,1);}
+        connectButton(transform,[this]{activateTool(0);});
+        connectButton(invert,[this]{notice("Inverter seleção · necessita do motor de desenho.");});
+        connectButton(clear,[this]{notice("Limpar seleção · necessita do motor de desenho.");});
+        showPanel("Laço",w,507);
+    }
     void strokePanel(QString name,QString k){configPanel(name,330,[this,k](auto* f,auto*){
         number(f,k+"size","Espessura",1,1000,qRound(sizeBox->value())," px");number(f,k+"strength","Intensidade",0,100,50,"%");choice(f,k+"target","Referência",{"Camada atual","Todas as camadas"});
     });}
