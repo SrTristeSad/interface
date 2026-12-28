@@ -1,0 +1,40 @@
+name: Windows x64
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Model tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: GUI smoke test
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $p = Start-Process -FilePath "build/Release/PaintInterface.exe" -ArgumentList "--smoke" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Package portable app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory portable
+          Copy-Item build/Release/PaintInterface.exe portable/
+          windeployqt --release --no-translations portable/PaintInterface.exe
+          Copy-Item assets/icons/LICENSE-LUCIDE.txt portable/
+          Compress-Archive -Path portable/* -DestinationPath PaintInterface-Windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaintInterface-Windows-x64
+          path: PaintInterface-Windows-x64.zip
