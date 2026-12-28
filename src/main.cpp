@@ -2416,7 +2416,7 @@ class MainWindow : public QMainWindow {
                 referenceCanvas->sourceImage=referenceImages[referenceIndex];referenceDocument.width=referenceCanvas->sourceImage.width();referenceDocument.height=referenceCanvas->sourceImage.height();
                 referenceCount->setText(QString("%1 / %2").arg(referenceIndex+1).arg(referenceImages.size()));
             }else{referenceCanvas->sourceImage=QImage();referenceDocument.width=1000;referenceDocument.height=750;}
-            referenceCanvas->doc=&referenceDocument;
+            if(referenceDocument.layers.empty())referenceDocument.add();referenceCanvas->previewLayerId=referenceDocument.active;referenceCanvas->doc=&referenceDocument;
             referencePrev->setEnabled(referenceIndex>0);referenceNext->setEnabled(referenceIndex+1<referenceImages.size());
         }else{referenceCanvas->sourceImage=QImage();referenceCanvas->mirrorSource=canvas;referenceCanvas->doc=&document;}
         referenceCanvas->update();
@@ -2544,6 +2544,7 @@ class MainWindow : public QMainWindow {
     void restoreBrushCollections(const QVariantList& all){
         QVector<int>* collections[]={&customBrushes,&customErasers,&customSmudges,&customBlurs};
         for(int i=0;i<4;++i){collections[i]->clear();for(const auto& id:all.value(i).toList()){int n=id.toInt();if(n>=0&&n<1000000&&baseTip(n)<brushes.size()&&!collections[i]->contains(n))collections[i]->append(n);}}
+        if(customBrushActive&&!customBrushes.contains(brushIndex)){customBrushActive=false;brushIndex=baseTip(brushIndex);}if(customEraserActive&&!customErasers.contains(eraserIndex)){customEraserActive=false;eraserIndex=baseTip(eraserIndex);}if(customSmudgeActive&&!customSmudges.contains(smudgeIndex)){customSmudgeActive=false;smudgeIndex=baseTip(smudgeIndex);}if(customBlurActive&&!customBlurs.contains(blurIndex)){customBlurActive=false;blurIndex=baseTip(blurIndex);}
     }
     void savePrefs(){
         QSettings s("SrTristeSad","PaintInterface");
