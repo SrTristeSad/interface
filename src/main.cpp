@@ -279,6 +279,9 @@ class MainWindow : public QMainWindow {
     QToolButton *colorDock=nullptr,*quickToggle=nullptr,*brushDock=nullptr,*hideDock=nullptr,*layersDock=nullptr;
     QWidget *quickTools=nullptr,*sizeControls=nullptr,*bottomDock=nullptr;
     bool barsHidden=false;
+    bool filterMode=false,filterReferenceVisible=false,filterStatusVisible=false;
+    QWidget *filterCatalog=nullptr,*filterControls=nullptr;
+    QMap<QString,QVariant> filterPreviousOptions;
     int lastQuickTool=4;
     QDoubleSpinBox* sizeBox=nullptr; QSpinBox* opacityBox=nullptr;
     int activeTool=4,brushIndex=0,brushSize=30,opacity=100,toolPosition=0,columns=3;
@@ -292,7 +295,25 @@ class MainWindow : public QMainWindow {
     bool layerPlaced=false;
     void notice(const QString& msg){statusBar()->showMessage(msg,4500);}
     void connectButton(QAbstractButton* b,std::function<void()> fn){connect(b,&QAbstractButton::clicked,this,[fn]{fn();});}
-    void closePanel(){dock->hide();if(layerWindow)layerWindow->hide();if(optionWindow)optionWindow->hide();activePanel.clear();}
+    void closePanel(bool keepFilterOptions=false){
+        dock->hide();if(layerWindow)layerWindow->hide();if(optionWindow)optionWindow->hide();activePanel.clear();
+        if(filterMode){
+            filterMode=false;
+            if(!keepFilterOptions){
+                for(auto it=optionValues.begin();it!=optionValues.end();){
+                    if(it.key().startsWith("filter."))it=optionValues.erase(it);else ++it;
+                }
+                for(auto it=filterPreviousOptions.cbegin();it!=filterPreviousOptions.cend();++it)optionValues[it.key()]=it.value();
+            }
+            filterPreviousOptions.clear();
+            if(filterCatalog){filterCatalog->hide();filterCatalog->deleteLater();filterCatalog=nullptr;}
+            if(filterControls){filterControls->hide();filterControls->deleteLater();filterControls=nullptr;}
+            quickTools->setVisible(!barsHidden);sizeControls->setVisible(!barsHidden);
+            rail->setVisible(!barsHidden&&toolPosition!=2);bottomDock->show();
+            referenceDock->setVisible(filterReferenceVisible);statusBar()->setVisible(filterStatusVisible);
+            placeEditorOverlays();canvas->setFocus();
+        }
+    }
     bool eventFilter(QObject* watched,QEvent* e) override {
         if(optionWindow&&optionWindow->isVisible()&&watched==canvas&&
            (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
@@ -573,6 +594,19 @@ class MainWindow : public QMainWindow {
     }
     void placeEditorOverlays(){
         if(!bottomDock||!sizeControls||!canvas||!quickTools)return;
+        if(filterMode){
+            if(filterCatalog){
+                const int width=std::max(1,canvas->width()-24);
+                const int height=std::min(188,canvas->height()/3);
+                filterCatalog->setGeometry(12,std::max(0,canvas->height()-height-12),width,height);filterCatalog->raise();
+                if(filterControls){
+                    const int width=std::min(486,std::max(1,canvas->width()-24));
+                    const int height=std::clamp(filterControls->sizeHint().height(),96,std::max(96,filterCatalog->y()-20));
+                    filterControls->setGeometry(std::max(0,canvas->width()-width-12),std::max(0,filterCatalog->y()-height-12),width,height);filterControls->raise();
+                }
+            }
+            return;
+        }
         const QSize quickSize=quickTools->sizeHint();
         quickTools->setGeometry(std::max(0,canvas->width()-quickSize.width()-10),10,quickSize.width(),quickSize.height());
         const int dockY=std::max(0,canvas->height()-bottomDock->height());
@@ -595,7 +629,7 @@ class MainWindow : public QMainWindow {
         }
     }
     void updateRail(){
-        rail->setVisible(!barsHidden&&toolPosition!=2);placeRail();
+        rail->setVisible(!filterMode&&!barsHidden&&toolPosition!=2);placeRail();
         for(int i=0;i<15;++i)if(auto* b=toolGroup->button(i))b->setToolTip(showTips?QString::fromUtf8(tools[i].name):"");
     }
     void buildEditor(){
@@ -649,9 +683,9 @@ class MainWindow : public QMainWindow {
         quickTools->show();sizeControls->show();bottomDock->show();placeEditorOverlays();
         // Preserve access to the existing popup mode without adding a ninth dock button.
         canvas->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(canvas,&QWidget::customContextMenuRequested,this,[this](const QPoint&){if(toolPosition==2&&!barsHidden)toolsPanel();});
-        auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,fn);};
-        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else openGallery();});
+        connect(canvas,&QWidget::customContextMenuRequested,this,[this](const QPoint&){if(!filterMode&&toolPosition==2&&!barsHidden)toolsPanel();});
+        auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,[this,key,fn]{if(!filterMode||key=="Esc")fn();});};
+        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(filterMode||dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else openGallery();});
         shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
     bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();return true;}return false;}
@@ -1235,10 +1269,31 @@ class MainWindow : public QMainWindow {
         choice(f,"eyedropper.source","Amostragem",{"Todas as camadas","Camada atual"});flag(f,"eyedropper.alpha","Capturar opacidade",true);flag(f,"eyedropper.return","Voltar ao pincel",true);
     });}
     void filterPanel(){
-        if(panelToggle("Efeitos e filtros"))return;
-        auto* w=block("panel");auto* l=col(w,9,7);
+        if(filterMode){closePanel();return;}
+        closePanel();activePanel="Efeitos e filtros";
+        filterPreviousOptions.clear();
+        for(auto it=optionValues.cbegin();it!=optionValues.cend();++it)
+            if(it.key().startsWith("filter."))filterPreviousOptions[it.key()]=it.value();
+        filterReferenceVisible=referenceDock->isVisible();filterStatusVisible=statusBar()->isVisible();
+        filterMode=true;
+        rail->hide();quickTools->hide();sizeControls->hide();bottomDock->hide();referenceDock->hide();statusBar()->hide();
+
+        auto* w=block("filterCatalog");w->setParent(canvas);w->setAttribute(Qt::WA_StyledBackground,true);
+        filterCatalog=w;auto* l=col(w,10,5);
+        auto* adjustment=block("filterControls");adjustment->setParent(canvas);adjustment->setAttribute(Qt::WA_StyledBackground,true);filterControls=adjustment;
+        auto* adjustmentLayout=row(adjustment,10,8);
+        auto* params=block("panel");auto* pl=col(params,0,6);adjustmentLayout->addWidget(params,1);
+        auto* actions=col(nullptr,0,4);adjustmentLayout->addLayout(actions);
+        auto* apply=tool("Aplicar filtro","check");apply->setObjectName("filterApply");
+        auto* reset=tool("Restaurar configurações","undo-2");
+        auto* cancel=tool("Cancelar filtro","chevron-left");cancel->setText("×");cancel->setIcon(QIcon());cancel->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        cancel->setObjectName("filterCancel");
+        for(auto* b:{apply,reset,cancel}){b->setFixedSize(32,30);b->setMinimumSize(32,30);actions->addWidget(b);}
+        actions->addStretch();
+        connectButton(apply,[this]{closePanel(true);notice("Filtro selecionado · processamento depende do motor de desenho.");});
+        connectButton(cancel,[this]{closePanel();});
         const QVector<QPair<QString,QStringList>> catalog={
-            {"Cor",{"Brilho e contraste","Curvas de tom","Matiz, saturação e luminosidade","Equilíbrio de cores","Extrair linhas","Detectar contorno manuscrito","Detectar bordas","Alterar cor do desenho","Monocromático","Escala de cinza","Preto e branco","Posterizar","Inverter cores","Mapa de degradê","Níveis","Substituir cor"}},
+            {"Ajustar cor",{"Brilho e contraste","Curvas de tom","Matiz, saturação e luminosidade","Equilíbrio de cores","Extrair linhas","Detectar contorno manuscrito","Detectar bordas","Alterar cor do desenho","Monocromático","Escala de cinza","Preto e branco","Posterizar","Inverter cores","Mapa de degradê","Níveis","Substituir cor"}},
             {"Desfoque",{"Gaussiano","Zoom","Movimento","Rotação","Lente","Mosaico","Nitidez","Vidro fosco"}},
             {"Estilo",{"Contorno duplo","Vitral","Borda molhada","Brilho interno","Chanfro interno","Chanfro externo","Relevo","Alto-relevo","Alto-relevo HQ","Gota","Contorno externo","Brilho externo","Cetim","Sombra projetada","Extrusão","Raios de luz"}},
             {"Desenho",{"Degradê linear","Degradê circular","Degradê radial","Linhas radiais","Linhas de velocidade","Nuvens","Código QR"}},
@@ -1246,27 +1301,61 @@ class MainWindow : public QMainWindow {
             {"Artístico",{"Fundo de animação","Fundo de quadrinho","Desvio cromático","Glitch","Ruído","Jogo retrô","Cromado","Bloom","Filtro de estrelas","Translúcido"}},
             {"Pixelização",{"Cristais","Hexagonal","Quadrada","Triangular","Pontilhismo","Pontos hexagonais","Pontos quadrados"}},
             {"Transformação",{"Expansão","Olho de peixe","Esférico","Ondas","Ondulação","Redemoinho","Coordenadas polares"}},
-            {"Molduras",{"Tabela","Moldura desfocada"}},{"Animação",{"Chuva"}}
+            {"Moldura",{"Tabela","Moldura desfocada"}},{"Animação",{"Chuva"}}
         };
-        auto* categories=new QButtonGroup(w);categories->setExclusive(true);auto* tabs=new QGridLayout;tabs->setSpacing(4);l->addLayout(tabs);
-        int selected=std::clamp(optionValues.value("filter.category",0).toInt(),0,static_cast<int>(catalog.size())-1);
-        for(int i=0;i<catalog.size();++i){auto* btn=button(catalog[i].first);btn->setObjectName("effectTab");btn->setCheckable(true);btn->setChecked(i==selected);categories->addButton(btn,i);tabs->addWidget(btn,i/5,i%5);}
-        auto* list=new QListWidget;list->setObjectName("effectGrid");list->setViewMode(QListView::IconMode);list->setResizeMode(QListView::Adjust);list->setMovement(QListView::Static);list->setWrapping(true);list->setIconSize({112,72});list->setGridSize({132,105});list->setWordWrap(true);list->setUniformItemSizes(true);list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setMinimumHeight(224);list->setMaximumHeight(245);l->addWidget(list);
-        auto* title=label("Amostras ilustrativas","muted");l->addWidget(title);
-        auto* params=block("panel");auto* pl=col(params,0,6);l->addWidget(divider());l->addWidget(params);
-        auto refresh=[=](int c){QSignalBlocker guard(list);list->clear();for(int i=0;i<catalog[c].second.size();++i){auto* it=new QListWidgetItem(QIcon(filterSample(c,i)),catalog[c].second[i],list);it->setToolTip(catalog[c].second[i]);}list->setCurrentRow(-1);};
-        auto update=[=](int index){replaceVisualBody(params);if(index<0)return;const int c=categories->checkedId();if(c<0)return;const QString n=list->item(index)->text();const QString k="filter."+catalog[c].first+"."+n+".";
+        auto* categories=new QButtonGroup(w);categories->setExclusive(true);
+        auto* categoryScroll=new QScrollArea;categoryScroll->setObjectName("filterCategories");categoryScroll->setFrameShape(QFrame::NoFrame);
+        categoryScroll->setWidgetResizable(true);categoryScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        categoryScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);categoryScroll->setFixedHeight(42);
+        auto* categoryStrip=block("panel");auto* tabs=row(categoryStrip,0,4);categoryScroll->setWidget(categoryStrip);l->addWidget(categoryScroll);
+        int selected=std::clamp(optionValues.value("filter.category",0).toInt(),-1,static_cast<int>(catalog.size())-1);
+        for(int i=-1;i<catalog.size();++i){
+            auto* btn=button(i<0?"Todos":catalog[i].first);btn->setObjectName("effectTab");btn->setCheckable(true);
+            btn->setChecked(i==selected);categories->addButton(btn,i+1);tabs->addWidget(btn,1);
+        }
+        auto* list=new QListWidget;list->setObjectName("effectGrid");list->setViewMode(QListView::IconMode);
+        list->setFlow(QListView::LeftToRight);list->setWrapping(false);list->setResizeMode(QListView::Adjust);
+        list->setMovement(QListView::Static);list->setIconSize({112,72});list->setGridSize({126,103});
+        list->setWordWrap(true);list->setUniformItemSizes(true);list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);l->addWidget(list,1);
+        auto refresh=[=](int c){
+            QSignalBlocker guard(list);list->clear();
+            auto* original=new QListWidgetItem(QIcon(filterSample(0,-1)),"Original",list);original->setData(Qt::UserRole,-1);
+            for(int category=0;category<catalog.size();++category){
+                if(c>=0&&category!=c)continue;
+                for(int i=0;i<catalog[category].second.size();++i){
+                    auto* it=new QListWidgetItem(QIcon(filterSample(category,i)),catalog[category].second[i],list);
+                    it->setData(Qt::UserRole,category);it->setToolTip(catalog[category].second[i]+" · amostra ilustrativa");
+                }
+            }
+            list->setCurrentRow(-1);list->horizontalScrollBar()->setValue(0);
+        };
+        auto keyFor=[=](QListWidgetItem* item){
+            if(!item||item->data(Qt::UserRole).toInt()<0)return QString();
+            int c=item->data(Qt::UserRole).toInt();QString category=c==0?"Cor":c==8?"Molduras":catalog[c].first;
+            return "filter."+category+"."+item->text()+".";
+        };
+        auto update=[=](int index){
+            replaceVisualBody(params);if(index<0)return;
+            const QString n=list->item(index)->text();const QString k=keyFor(list->item(index));
             auto* child=block("panel");auto* body=col(child,0,6);pl->addWidget(child);body->addWidget(label(n,"section"));
+            if(n=="Original"){adjustment->layout()->activate();placeEditorOverlays();return;}
             if(n=="Brilho e contraste"){visualSlider(body,k+"brightness","Brilho",-100,100,0);visualSlider(body,k+"contrast","Contraste",-100,100,0);}
             else if(n=="Matiz, saturação e luminosidade"){visualSlider(body,k+"hue","Matiz",-180,180,0,"°");visualSlider(body,k+"sat","Saturação",-100,100,0);visualSlider(body,k+"light","Luminosidade",-100,100,0);}
             else if(n=="Tabela"){visualSlider(body,k+"cols","Colunas",1,50,2);visualSlider(body,k+"rows","Linhas",1,50,2);visualSlider(body,k+"line","Borda",0,100,3," px");visualSlider(body,k+"gap","Espaço",0,500,10," px");visualSlider(body,k+"margin","Margem",0,500,10," px");}
             else if(n=="Gaussiano"||n=="Mosaico"){visualSlider(body,k+"radius",n=="Mosaico"?"Tamanho":"Raio",1,100,8," px");}
             else if(n=="Sombra projetada"){visualSlider(body,k+"radius","Raio",0,100,8," px");visualSlider(body,k+"distance","Distância",0,100,8," px");visualSlider(body,k+"angle","Ângulo",-180,180,45,"°");auto* f=new QFormLayout;body->addLayout(f);colorField(f,k+"color","Cor");visualSlider(body,k+"alpha","Opacidade",0,100,75,"%");}
             else {auto* note=label("Parâmetros específicos ainda não integrados.","muted");note->setWordWrap(true);body->addWidget(note);}
+            params->adjustSize();adjustment->layout()->activate();placeEditorOverlays();
         };
-        connect(categories,&QButtonGroup::idClicked,w,[=](int c){optionValues["filter.category"]=c;refresh(c);list->setCurrentRow(0);});
-        connect(list,&QListWidget::currentRowChanged,w,update);refresh(selected);list->setCurrentRow(0);
-        visualFinish(l);showPanel("Efeitos e filtros",w,610);
+        connect(categories,&QButtonGroup::idClicked,w,[=](int id){const int c=id-1;optionValues["filter.category"]=c;refresh(c);list->setCurrentRow(0);});
+        connect(list,&QListWidget::currentRowChanged,w,update);
+        connectButton(reset,[=]{
+            const QString prefix=keyFor(list->currentItem());if(prefix.isEmpty())return;
+            for(auto it=optionValues.begin();it!=optionValues.end();){if(it.key().startsWith(prefix))it=optionValues.erase(it);else ++it;}
+            update(list->currentRow());
+        });
+        refresh(selected);list->setCurrentRow(1);w->show();adjustment->show();placeEditorOverlays();canvas->setFocus();
     }
 
     void activateTool(int i){
@@ -1382,7 +1471,17 @@ public:
         for(auto f:{&MainWindow::brushPanel,&MainWindow::colorPanel,&MainWindow::viewPanel,&MainWindow::settingsPanel,&MainWindow::toolsPanel}){(this->*f)();QApplication::processEvents();if(!optionWindow||!optionWindow->isVisible()||dock->isVisible()||optionWindow->parentWidget()!=canvas)return false;}
         for(int i:{0,1,2,3,6,7,8,9,10,11,12,13,14}){
             closePanel();activateTool(i);QApplication::processEvents();
-            if(!optionWindow||!optionWindow->isVisible()||activeTool!=i)return false;
+            if(i==3){
+                if(!filterMode||!filterCatalog||!filterCatalog->isVisible()||!filterControls||!filterControls->isVisible()||activeTool!=i||
+                   rail->isVisible()||quickTools->isVisible()||sizeControls->isVisible()||bottomDock->isVisible())return false;
+                auto* list=filterCatalog->findChild<QListWidget*>("effectGrid");
+                if(!list||list->flow()!=QListView::LeftToRight||list->isWrapping())return false;
+                QPushButton* all=nullptr;for(auto* b:filterCatalog->findChildren<QPushButton*>("effectTab"))if(b->text()=="Todos")all=b;
+                if(!all)return false;all->click();if(list->count()!=77)return false;
+                auto* cancel=filterControls->findChild<QToolButton*>("filterCancel");if(!cancel)return false;
+                cancel->click();QApplication::processEvents();
+                if(filterMode||rail->isVisible()!=(toolPosition!=2)||!quickTools->isVisible()||!sizeControls->isVisible()||!bottomDock->isVisible())return false;
+            }else if(!optionWindow||!optionWindow->isVisible()||activeTool!=i)return false;
         }
         closePanel();rulerPanel();if(activePanel!="Régua"||!optionWindow->isVisible())return false;
         closePanel();shapePanel();QApplication::processEvents();
@@ -1492,6 +1591,21 @@ int main(int argc,char** argv){
       #optionWindow #visualSlider::sub-page:horizontal { background:#9bb4d0; border-radius:3px; }
       #optionWindow #visualSlider::handle:horizontal { width:14px; margin:-4px 0; border:0; border-radius:7px; background:#f5f7fa; }
       #optionWindow #visualDone { background:#465e77; color:white; padding:6px 13px; border:1px solid #627f9c; }
+      #filterCatalog, #filterControls { background:rgba(16,24,39,209); border-radius:10px; border:1px solid rgba(255,255,255,30); }
+      #filterCatalog #panel, #filterControls #panel, #filterControls QLabel, #filterControls QSlider { background:transparent; }
+      #filterCategories, #filterCategories QWidget { background:transparent; border:0; }
+      #filterCatalog QPushButton#effectTab { background:#202d3e; padding:5px 7px; font-size:11px; border-radius:4px; border:1px solid #405269; }
+      #filterCatalog QPushButton#effectTab:checked { background:#506780; border-color:#a2bbd4; color:white; }
+      #filterCatalog #effectGrid { background:transparent; border:0; padding:1px; border-radius:5px; }
+      #filterCatalog #effectGrid::item { background:#192331; padding:2px; border:1px solid #405269; color:#e9eff8; font-size:11px; }
+      #filterCatalog #effectGrid::item:selected { background:#506780; border:1px solid #a2bbd4; }
+      #filterControls #visualValue, #filterControls #visualValue QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
+      #filterControls #visualStep { background:transparent; border:0; }
+      #filterControls #visualSlider::groove:horizontal { height:6px; background:#728196; border-radius:3px; }
+      #filterControls #visualSlider::sub-page:horizontal { background:#b2c5d7; border-radius:3px; }
+      #filterControls #visualSlider::handle:horizontal { width:14px; margin:-4px 0; border:0; border-radius:7px; background:#f5f7fa; }
+      #filterControls #filterApply { background:#506780; border-radius:4px; }
+      #filterControls #filterCancel { font-size:22px; }
       #optionWindow #anchorButton:checked { background:#506780; color:white; border:1px solid #a2bbd4; }
 
       #layerHeader, #layerClear, #layerRow, #layerWindow QLabel { background:transparent; }
