@@ -1575,7 +1575,7 @@ class MainWindow : public QMainWindow {
         auto* actions=row();l->addLayout(actions);auto* edit=button("Editar","paintbrush",true);auto* exp=button("Exportar","download");auto* close=button("Fechar");actions->addWidget(edit);actions->addWidget(exp);actions->addWidget(close);
         auto refresh=[&]{const auto& a=gallery.get(id);name->setText(QString::fromStdWString(a.name));info->setText(dimensions(a.width,a.height)+(animations.contains(id)?QString(" · Animação · %1 quadros · %2 FPS").arg(int(animations[id].timeline.frames.size())).arg(animations[id].timeline.fps):" · "+QString::number(documentsByArt.contains(id)?int(documentsByArt.value(id).layers.size()):1)+" camada(s)"));image->setPixmap(thumbnail(a).pixmap(288,288));auto i=ids.indexOf(id);prev->setEnabled(i>0);next->setEnabled(i>=0&&i+1<ids.size());};
         connect(prev,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)-1,id);refresh();});connect(next,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)+1,id);refresh();});
-        connect(edit,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);});connect(exp,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);exportImagePanel();});connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);refresh();dialog.exec();
+        connect(edit,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);});connect(exp,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);if(animations.contains(id))exportAnimation();else exportImagePanel();});connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);refresh();dialog.exec();
     }
     void buildHome(){
         home=block("home");auto* l=col(home,36,12);l->addStretch(2);
@@ -2042,19 +2042,43 @@ class MainWindow : public QMainWindow {
         });
     }
     bool exportAnimationVideo(const QString& path,const QString& ffmpeg,std::function<bool(int,int)> progress={}){
-        auto* a=currentAnimation();if(!a||ffmpeg.isEmpty())return false;auto& t=a->timeline;auto order=t.exportOrder();QTemporaryDir folder;if(!folder.isValid())return false;
-        QString concat="ffconcat version 1.0\n";double duration=0;
-        for(int j=0;j<int(order.size());++j){if(progress&&!progress(j,int(order.size())+1))return false;
-            const auto& frame=t.frames[order[j]];const QString file=QString("frame_%1.png").arg(j,5,10,QChar('0'));auto image=renderCel(frame.cel,QSize(frame.cel.doc.width,frame.cel.doc.height),false);if(image.isNull()||!image.save(folder.filePath(file)))return false;
-            const double seconds=double(frame.duration)/t.fps;duration+=seconds;concat+="file '"+file+"'\nduration "+QString::number(seconds,'f',9)+"\n";
+        auto* a=currentAnimation();if(!a||ffmpeg.isEmpty())return false;auto& t=a->timeline;auto order=t.exportOrder();
+        if(order.empty())return false;QTemporaryDir folder;if(!folder.isValid())return false;
+        const auto& doc=t.frames.front().cel.doc;const QString tempOutput=folder.filePath("result.mp4");
+        // Stream exactly one image for each timeline tick. Avoid concat's default 25fps timestamps,
+        // which can lose or lengthen single-tick frames at other FPS values.
+        QProcess process;process.start(ffmpeg,{"-hide_banner","-loglevel","error","-y","-f","rawvideo","-pixel_format","rgba","-video_size",
+            QString("%1x%2").arg(doc.width).arg(doc.height),"-framerate",QString::number(t.fps),"-i","pipe:0",
+            "-an","-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",tempOutput});
+        if(!process.waitForStarted(5000))return false;
+        auto fail=[&]{process.kill();process.waitForFinished(1000);return false;};
+        int total=0;for(int index:order)total+=t.frames[index].duration;
+        int tick=0;
+        for(int index:order){
+            const auto& frame=t.frames[index];auto image=renderCel(frame.cel,{doc.width,doc.height},false).convertToFormat(QImage::Format_RGBA8888);
+            if(image.isNull())return fail();const qsizetype size=image.sizeInBytes();
+            for(int hold=0;hold<frame.duration;++hold){
+                if(progress&&!progress(tick,total+1))return fail();
+                // Bound Qt's pending write buffer even for large frames. Each chunk is read from the same cel.
+                qsizetype at=0;
+                while(at<size){
+                    if(process.state()!=QProcess::Running)return fail();
+                    const qint64 length=std::min<qint64>(1024*1024,size-at);
+                    const qint64 written=process.write(reinterpret_cast<const char*>(image.constBits())+at,length);
+                    if(written<=0)return fail();at+=written;
+                    while(process.bytesToWrite()>4*1024*1024){
+                        if(!process.waitForBytesWritten(250)&&process.state()!=QProcess::Running)return fail();
+                        if(progress&&!progress(tick,total+1))return fail();
+                    }
+                }
+                ++tick;
+            }
         }
-        concat+="file '"+QString("frame_%1.png").arg(int(order.size())-1,5,10,QChar('0'))+"'\n";
-        QFile list(folder.filePath("frames.txt"));if(!list.open(QIODevice::WriteOnly|QIODevice::Text)||list.write(concat.toUtf8())!=concat.toUtf8().size())return false;list.close();
-        const QString tempOutput=folder.filePath("result.mp4");QProcess process;process.setWorkingDirectory(folder.path());
-        process.start(ffmpeg,{"-hide_banner","-loglevel","error","-y","-f","concat","-safe","1","-i","frames.txt","-vf",QString("fps=%1,pad=ceil(iw/2)*2:ceil(ih/2)*2").arg(t.fps),"-t",QString::number(duration,'f',9),"-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",tempOutput});
-        if(!process.waitForStarted(5000))return false;while(!process.waitForFinished(150)){if(progress&&!progress(int(order.size()),int(order.size())+1)){process.kill();process.waitForFinished();return false;}}
+        process.closeWriteChannel();
+        while(!process.waitForFinished(150)){if(progress&&!progress(total,total+1))return fail();}
         if(process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0)return false;
-        QFile input(tempOutput);QSaveFile output(path);if(!input.open(QIODevice::ReadOnly)||!output.open(QIODevice::WriteOnly))return false;while(!input.atEnd()){auto bytes=input.read(1024*1024);if(bytes.isEmpty()||output.write(bytes)!=bytes.size())return false;}return output.commit();
+        QFile input(tempOutput);QSaveFile output(path);if(!input.open(QIODevice::ReadOnly)||!output.open(QIODevice::WriteOnly))return false;
+        while(!input.atEnd()){auto bytes=input.read(1024*1024);if(bytes.isEmpty()||output.write(bytes)!=bytes.size())return false;}return output.commit();
     }
     void exportAnimation(){
         auto* a=currentAnimation();if(!a||animationPlaying)return;closePanel();rememberCurrentArtwork();
