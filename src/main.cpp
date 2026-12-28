@@ -13,6 +13,9 @@
 #include <QResizeEvent>
 #include <QFontDatabase>
 #include <QImageReader>
+#include <QImageWriter>
+#include <QDataStream>
+#include <QStandardItemModel>
 #include <QPointer>
 #include <QTextBoundaryFinder>
 #include <QDropEvent>
@@ -1131,7 +1134,8 @@ public:
 
 class MainWindow : public QMainWindow {
     paint::Gallery gallery; paint::Document document;
-    QMap<int,QImage> importedImages;
+    QMap<int,QImage> importedImages,artworkPreviews;
+    QMap<int,paint::Document> documentsByArt;QMap<int,int> previewLayersByArt;
     QMap<int,int> canvasColorModes,canvasDpi;
     QVector<MaterialCategory> materialCategories;
     QVector<MaterialItem> materialCatalog;
@@ -1236,7 +1240,7 @@ class MainWindow : public QMainWindow {
         return QMainWindow::eventFilter(watched,e);
     }
     void showPage(QWidget* p){closePanel();if(canvas)canvas->cancelEyedropper();if(eyedropperLayerTarget)eyedropperLayerTarget->hide();setReferenceVisible(false);pages->setCurrentWidget(p);}
-    void openGallery(){showPage(galleryPage);refreshGallery();}
+    void openGallery(){if(pages->currentWidget()==editor){closePanel();rememberCurrentArtwork();}showPage(galleryPage);refreshGallery();}
     void menuAt(QAbstractButton* b,QMenu& m){m.exec(b->mapToGlobal(QPoint(0,b->height())));}
     bool importImageFile(const QString& path){
         QImageReader reader(path);reader.setAutoTransform(true);
@@ -1270,7 +1274,7 @@ class MainWindow : public QMainWindow {
             const double scale=std::min(140.0/item.width,140.0/item.height);
             const QRectF r((148-item.width*scale)/2,(148-item.height*scale)/2,item.width*scale,item.height*scale);
             p.setPen(QPen(QColor("#c4ced9"),1));p.setBrush(Qt::white);p.drawRect(r);
-            const auto image=importedImages.value(item.id);if(!image.isNull())p.drawImage(r,image);
+            const auto image=artworkPreviews.value(item.id,importedImages.value(item.id));if(!image.isNull())p.drawImage(r,image);
         }
         return QIcon(pm);
     }
@@ -1428,12 +1432,11 @@ class MainWindow : public QMainWindow {
         dialog->resize(600,358);dialog->move(mapToGlobal(rect().center())-dialog->rect().center());dialog->open();
     }
     void openDocument(int id){
-        if(currentArtwork>0&&canvas){viewDrafts[currentArtwork]=canvas->viewDraft();if(prefOn("saveSelection"))selectionsByArt[currentArtwork]=canvas->selectionMask;else selectionsByArt.remove(currentArtwork);textDraftsByArt[currentArtwork]=canvas->textDrafts;frameDraftsByArt[currentArtwork]=canvas->frameDrafts;rulerDraftsByArt[currentArtwork]=canvas->rulers;
-            QVector<MaterialPlacement> stored;for(const auto& layer:document.layers)for(const auto& item:canvas->materialLayers)if(item.layerId==layer.id){auto copy=item;copy.name=QString::fromStdWString(layer.name);copy.opacity=layer.opacity;copy.visible=layer.visible;stored.append(copy);}
-            materialsByArt[currentArtwork]=stored;}
-        auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
-        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->rulers=rulerDraftsByArt.value(id);canvas->rulerHandle=-1;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=document.active;canvas->materialLayers=materialsByArt.value(id);
-        for(auto& item:canvas->materialLayers){item.layerId=document.add();auto& layer=document.get(item.layerId);layer.name=item.name.toStdWString();layer.opacity=item.opacity;layer.visible=item.visible;}
+        if(pages->currentWidget()==editor){closePanel();rememberCurrentArtwork();}
+        auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");
+        if(documentsByArt.contains(id))document=documentsByArt.value(id);
+        else{document=paint::Document{};document.width=item.width;document.height=item.height;document.add();}
+        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->rulers=rulerDraftsByArt.value(id);canvas->rulerHandle=-1;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=previewLayersByArt.value(id,document.active);canvas->materialLayers=materialsByArt.value(id);
         canvas->copyOrigin={.5,.5};canvas->textDrafts=textDraftsByArt.value(id);canvas->selectedText=-1;canvas->frameDrafts=frameDraftsByArt.value(id);canvas->frameSelected.clear();optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();canvas->reset();ViewDraft defaultView;defaultView.smooth=prefOn("smoothNew");canvas->restoreView(viewDrafts.value(id,defaultView));canvas->setSelection(prefOn("saveSelection")?selectionsByArt.value(id):QImage());refreshReference();setReferenceVisible(referenceWanted);
         updateLayers();canvas->setFocus();
     }
@@ -1660,7 +1663,7 @@ class MainWindow : public QMainWindow {
         addDock("Desfazer","undo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
         addDock("Refazer","redo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
         layersDock=addDock("Camadas","layers",[this]{layersPanel();});
-        addDock("Voltar","chevron-left",[this]{openGallery();});
+        auto* back=addDock("Voltar","chevron-left",[this]{backPanel();});back->setObjectName("backDock");
         quickTools->show();sizeControls->show();bottomDock->show();placeEditorOverlays();
         // Preserve access to the existing popup mode without adding a ninth dock button.
         canvas->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1669,7 +1672,7 @@ class MainWindow : public QMainWindow {
             if(!filterMode&&toolPosition==2&&!barsHidden)toolsPanel();
         });
         auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,[this,key,fn]{if(!filterMode||key=="Esc")fn();});};
-        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(canvas->cancelEyedropper())return;if(eyedropperLayerTarget&&eyedropperLayerTarget->isVisible()){eyedropperLayerTarget->hide();return;}if(filterMode||dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else openGallery();});
+        shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(canvas->cancelEyedropper())return;if(eyedropperLayerTarget&&eyedropperLayerTarget->isVisible()){eyedropperLayerTarget->hide();return;}if(filterMode||dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else backPanel();});
         shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
     bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();return true;}return false;}
@@ -1952,6 +1955,122 @@ class MainWindow : public QMainWindow {
         connectButton(clear,[=]{if(QMessageBox::question(this,"Histórico","Limpar o histórico de cores?")==QMessageBox::Yes){colorHistory.clear();saveColorLibrary();refreshLibrary();}});
         connect(opacityBox,&QSpinBox::valueChanged,w,[=](int){if(!*updating&&activePanel=="Cor"&&w->isVisible())sync();});
         sync();refreshLibrary();showPanel("Cor",w,386,Qt::LeftDockWidgetArea);
+    }
+    // Export the session preview at document scale, without viewport zoom, rulers,
+    // selection marks, tool handles or the transparency checkerboard.
+    QImage renderArtwork(QSize size,bool transparent) const{
+        if(!canvas||size.width()<1||size.height()<1||qint64(size.width())*size.height()>64000000||document.width<1||document.height<1)return {};
+        QImage result(size,QImage::Format_ARGB32_Premultiplied);if(result.isNull())return result;
+        result.fill(transparent?Qt::transparent:Qt::white);QPainter p(&result);
+        p.setRenderHint(QPainter::Antialiasing,true);p.setRenderHint(QPainter::TextAntialiasing,true);p.setRenderHint(QPainter::SmoothPixmapTransform,true);
+        p.scale(double(size.width())/document.width,double(size.height())/document.height);p.translate(document.width/2.0,document.height/2.0);
+        p.setClipRect(canvas->artworkRect());canvas->paintPreviewArtwork(p,canvas->artworkRect());p.end();return result;
+    }
+    void rememberCurrentArtwork(){
+        if(currentArtwork<=0||!canvas||pages->currentWidget()!=editor)return;
+        documentsByArt[currentArtwork]=document;previewLayersByArt[currentArtwork]=canvas->previewLayerId;
+        viewDrafts[currentArtwork]=canvas->viewDraft();
+        if(prefOn("saveSelection"))selectionsByArt[currentArtwork]=canvas->selectionMask;else selectionsByArt.remove(currentArtwork);
+        textDraftsByArt[currentArtwork]=canvas->textDrafts;frameDraftsByArt[currentArtwork]=canvas->frameDrafts;rulerDraftsByArt[currentArtwork]=canvas->rulers;
+        materialsByArt[currentArtwork]=canvas->materialLayers;if(canvas->sourceImage.isNull())importedImages.remove(currentArtwork);else importedImages[currentArtwork]=canvas->sourceImage;canvasColorModes[currentArtwork]=canvas->colorMode;
+        const double factor=std::min(1.0,144.0/std::max(document.width,document.height));
+        artworkPreviews[currentArtwork]=renderArtwork(QSize(std::max(1,qRound(document.width*factor)),std::max(1,qRound(document.height*factor))),document.background!=0);
+    }
+    // Photoshop version 1, flattened 8-bit composite; no editable layer records.
+    bool writeFlatPsd(QIODevice& output,const QImage& image,bool gray)const{
+        if(image.isNull())return false;
+        QDataStream out(&output);out.setByteOrder(QDataStream::BigEndian);
+        out.writeRawData("8BPS",4);out<<quint16(1);const char reserved[6]={};out.writeRawData(reserved,6);
+        out<<quint16(gray?1:3)<<quint32(image.height())<<quint32(image.width())<<quint16(8)<<quint16(gray?1:3);
+        out<<quint32(0)<<quint32(0)<<quint32(0)<<quint16(0);
+        const QImage pixels=image.convertToFormat(gray?QImage::Format_Grayscale8:QImage::Format_RGB32);if(pixels.isNull())return false;
+        QByteArray row(image.width(),char(0));
+        for(int channel=0;channel<(gray?1:3);++channel)for(int y=0;y<image.height();++y){
+            if(gray){if(out.writeRawData(reinterpret_cast<const char*>(pixels.constScanLine(y)),pixels.width())!=pixels.width())return false;}
+            else{const auto* source=reinterpret_cast<const QRgb*>(pixels.constScanLine(y));for(int x=0;x<image.width();++x)row[x]=char(channel==0?qRed(source[x]):channel==1?qGreen(source[x]):qBlue(source[x]));if(out.writeRawData(row.constData(),int(row.size()))!=row.size())return false;}
+        }
+        return out.status()==QDataStream::Ok;
+    }
+    bool writeArtworkImage(const QString& path,int format,int space,bool transparent,int quality,QString* error=nullptr)const{
+        auto fail=[&](QString why){if(error)*error=why;return false;};
+        if(format<0||format>2||space<0||space>2||(space==2&&format!=0))return fail("Formato ou espaço de cor não disponível.");
+        transparent=transparent&&format==0&&space!=2;
+        if(qint64(document.width)*document.height>64000000)return fail("A prévia desta versão exporta até 64 milhões de pixels.");
+        QImage image=renderArtwork({document.width,document.height},transparent);if(image.isNull())return fail("Não foi possível renderizar a imagem.");
+        const int dpi=canvasDpi.value(currentArtwork,300);image.setDotsPerMeterX(qRound(dpi/.0254));image.setDotsPerMeterY(qRound(dpi/.0254));
+        if(space==1){
+            if(transparent){
+                // Qt's portable PNG writer supports RGBA; preserve alpha while
+                // making all three color channels equal.
+                image=image.convertToFormat(QImage::Format_ARGB32);
+                for(int y=0;y<image.height();++y){auto* line=reinterpret_cast<QRgb*>(image.scanLine(y));for(int x=0;x<image.width();++x){const int g=qGray(line[x]);line[x]=qRgba(g,g,g,qAlpha(line[x]));}}
+            }else image=image.convertToFormat(QImage::Format_Grayscale8);
+        }else if(space==2)image=image.convertToFormat(QImage::Format_Mono,Qt::ThresholdDither);
+        else if(!transparent)image=image.convertToFormat(QImage::Format_RGB32);
+        if(image.isNull())return fail("Memória insuficiente para converter a imagem.");
+        QSaveFile file(path);if(!file.open(QIODevice::WriteOnly))return fail(file.errorString());
+        if(format==2){if(!writeFlatPsd(file,image,space==1)){file.cancelWriting();return fail("Falha ao gravar o PSD consolidado.");}}
+        else{QImageWriter writer(&file,format==0?"png":"jpeg");if(format==1)writer.setQuality(std::clamp(quality,1,100));if(!writer.write(image)){file.cancelWriting();return fail(writer.errorString());}}
+        if(!file.commit())return fail(file.errorString());return true;
+    }
+    void exportImagePanel(){
+        if(panelToggle("Salvar imagem"))return;
+        auto* w=block("panel");w->setObjectName("exportImagePanel");w->setStyleSheet("#exportImagePanel {background:transparent;}");
+        auto* l=col(w,10,9);
+        auto* header=row(nullptr,0,10);auto* sample=label("");sample->setFixedSize(82,82);sample->setAlignment(Qt::AlignCenter);header->addWidget(sample);
+        auto* details=col(nullptr,0,4);auto* artName=label(currentArtwork>0?QString::fromStdWString(gallery.get(currentArtwork).name):"Sem título","heading");artName->setWordWrap(true);details->addWidget(artName);details->addWidget(label(dimensions(document.width,document.height),"muted"));header->addLayout(details,1);l->addLayout(header);l->addWidget(divider());
+        auto* form=new QFormLayout;
+        auto* format=new QComboBox;format->setObjectName("exportFileType");format->addItems({"PNG","JPEG","PSD — imagem consolidada"});form->addRow("Formato",format);
+        auto* space=new QComboBox;space->setObjectName("exportColorSpace");space->addItems({"RGB","Tons de cinza (8 bits)","Monocromático (1 bit)","CMYK"});form->addRow("Espaço de cor",space);
+        auto* spaceModel=qobject_cast<QStandardItemModel*>(space->model());if(spaceModel)spaceModel->item(3)->setEnabled(false);space->setItemData(3,"Exportação CMYK com perfis de impressão depende do motor de cor.",Qt::ToolTipRole);
+        l->addLayout(form);
+        auto* transparent=new QCheckBox("Fundo transparente");transparent->setObjectName("exportTransparent");transparent->setChecked(document.background!=0);l->addWidget(transparent);
+        auto* qualityRow=block("panel");auto* qr=row(qualityRow,0,6);qr->addWidget(label("Qualidade JPEG"));auto* quality=new QSlider(Qt::Horizontal);quality->setRange(1,100);quality->setValue(95);quality->setObjectName("exportQuality");qr->addWidget(quality,1);auto* qualityValue=label("95%");qr->addWidget(qualityValue);l->addWidget(qualityRow);
+        connect(quality,&QSlider::valueChanged,w,[=](int v){qualityValue->setText(QString::number(v)+"%");});
+        auto* aiScale=new QCheckBox("Super-resolução ×2 (IA)");aiScale->setEnabled(false);aiScale->setToolTip("Modelo de super-resolução não integrado.");l->addWidget(aiScale);
+        auto* aiProtection=new QCheckBox("Perturbação de IA");aiProtection->setEnabled(false);aiProtection->setToolTip("Recurso não integrado.");l->addWidget(aiProtection);
+        auto* note=label("Exporta a composição disponível na prévia, sem as barras e guias.","muted");note->setWordWrap(true);l->addWidget(note);
+        auto refresh=[=]{
+            const int type=format->currentIndex();
+            if(spaceModel)spaceModel->item(2)->setEnabled(type==0);
+            if(type!=0&&space->currentIndex()==2){QSignalBlocker guard(space);space->setCurrentIndex(1);}
+            const bool supportsAlpha=type==0&&space->currentIndex()!=2;
+            transparent->setEnabled(supportsAlpha);qualityRow->setVisible(type==1);
+            const double factor=std::min(1.0,78.0/std::max(document.width,document.height));const bool alpha=supportsAlpha&&transparent->isChecked();
+            const auto image=renderArtwork({std::max(1,qRound(document.width*factor)),std::max(1,qRound(document.height*factor))},alpha);
+            if(!image.isNull()){QPixmap thumb(image.size());thumb.fill(Qt::white);QPainter painter(&thumb);
+                if(alpha)for(int y=0;y<thumb.height();y+=6)for(int x=0;x<thumb.width();x+=6)painter.fillRect(x,y,6,6,(x/6+y/6)%2?QColor("#bac3ce"):Qt::white);
+                painter.drawImage(0,0,image);painter.end();sample->setPixmap(thumb);}
+            note->setText(type==2?"PSD consolidado: camadas e efeitos do motor não são gravados.":space->currentIndex()==1&&alpha?"Cinza com transparência: salvo como RGBA com os canais de cor iguais.":"Exporta a composição disponível na prévia, sem as barras e guias.");
+        };
+        connect(format,&QComboBox::currentIndexChanged,w,[=](int){refresh();});connect(space,&QComboBox::currentIndexChanged,w,[=](int){refresh();});connect(transparent,&QCheckBox::toggled,w,[=](bool){refresh();});
+        auto* actions=row(nullptr,0,7);actions->addStretch();auto* cancel=button("Cancelar");auto* save=button("Salvar","check",true);save->setObjectName("exportSave");actions->addWidget(cancel);actions->addWidget(save);l->addLayout(actions);
+        connectButton(cancel,[this]{closePanel();});connectButton(save,[=]{
+            const int type=format->currentIndex();const QString ext=type==0?"png":type==1?"jpg":"psd";
+            QString title=currentArtwork>0?QString::fromStdWString(gallery.get(currentArtwork).name):"Sem título";
+            for(const QChar ch:QString("<>:\"/\\|?*"))title.replace(ch,'_');if(title.trimmed().isEmpty())title="Sem título";
+            QFileDialog dialog(this,"Salvar imagem");dialog.setAcceptMode(QFileDialog::AcceptSave);dialog.setFileMode(QFileDialog::AnyFile);dialog.setDefaultSuffix(ext);
+            dialog.setNameFilter(type==0?"Imagem PNG (*.png)":type==1?"Imagem JPEG (*.jpg *.jpeg)":"Photoshop PSD (*.psd)");dialog.selectFile(title+"."+ext);
+            if(dialog.exec()!=QDialog::Accepted||dialog.selectedFiles().isEmpty())return;
+            const QString path=dialog.selectedFiles().first();const QString suffix=QFileInfo(path).suffix().toLower();
+            if(suffix!=ext&&!(type==1&&suffix=="jpeg")){QMessageBox::warning(this,"Salvar imagem","A extensão do arquivo deve corresponder ao formato selecionado.");return;}
+            QString error;if(!writeArtworkImage(path,type,space->currentIndex(),transparent->isEnabled()&&transparent->isChecked(),quality->value(),&error)){QMessageBox::warning(this,"Salvar imagem",error);return;}
+            rememberCurrentArtwork();closePanel();notice("Imagem salva.");
+        });
+        refresh();showPanel("Salvar imagem",w,380);
+    }
+    void backPanel(){
+        if(panelToggle("Voltar"))return;
+        closePanel();auto* w=block("panel");auto* l=col(w,6,7);
+        auto* save=button("Salvar imagem","image");save->setObjectName("backSaveImage");save->setMinimumHeight(42);l->addWidget(save);
+        auto* gallery=button("Voltar à minha galeria","images");gallery->setObjectName("backToGallery");gallery->setMinimumHeight(42);l->addWidget(gallery);
+        connectButton(save,[this]{closePanel();exportImagePanel();});
+        connectButton(gallery,[this]{openGallery();});
+        showPanel("Voltar",w,280);
+        if(optionWindow&&optionWindow->isVisible()){
+            optionWindow->setMinimumHeight(166);optionWindow->resize(optionWindow->width(),166);
+            optionWindow->move(std::max(6,canvas->width()-optionWindow->width()-10),std::max(6,bottomDock->y()-sizeControls->height()-optionWindow->height()-8));placeEditorOverlays();
+        }
     }
     void updateLayers(){canvas->update();if(layerWindow&&layerWindow->isVisible()&&refreshLayerPanel)refreshLayerPanel();}
     void layersPanel(bool force=false){
@@ -4076,6 +4195,10 @@ public:
         if(!grab().save(QDir(path).filePath("Editor-Cores.png")))return false;
         if(auto* pages=optionWindow->findChild<QButtonGroup*>("colorPages"))pages->button(1)->click();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Paleta.png")))return false;
+        closePanel();backPanel();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Voltar.png")))return false;
+        closePanel();exportImagePanel();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Salvar-Imagem.png")))return false;
         closePanel();selectTool(4);stabilizerPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Estabilizador.png")))return false;
         closePanel();const int previousShape=optionValues.value("shape.type",ShapeOff).toInt();
@@ -4119,6 +4242,15 @@ public:
         if(!sample.save(imagePath)||!importImageFile(imagePath)||importedImages.size()!=1)return false;
         const int importedId=importedImages.firstKey();openDocument(importedId);
         if(canvas->sourceImage.size()!=QSize(32,24))return false;
+        backPanel();QApplication::processEvents();
+        auto* exportButton=optionWindow->findChild<QPushButton*>("backSaveImage");if(!exportButton||!optionWindow->findChild<QPushButton*>("backToGallery"))return false;
+        exportButton->click();QApplication::processEvents();auto* exportFormat=optionWindow->findChild<QComboBox*>("exportFileType");auto* exportAlpha=optionWindow->findChild<QCheckBox*>("exportTransparent");
+        if(!exportFormat||!exportAlpha||exportFormat->count()!=3)return false;exportFormat->setCurrentIndex(1);if(exportAlpha->isEnabled())return false;exportFormat->setCurrentIndex(0);if(!exportAlpha->isEnabled())return false;
+        const QString pngExport=tmp.filePath("export.png"),jpgExport=tmp.filePath("export.jpg"),psdExport=tmp.filePath("export.psd");
+        if(!writeArtworkImage(pngExport,0,0,true,95)||QImage(pngExport).size()!=sample.size()||QImage(pngExport).pixelColor(10,10)!=QColor(Qt::blue))return false;
+        if(!writeArtworkImage(jpgExport,1,0,false,95)||QImage(jpgExport).size()!=sample.size())return false;
+        if(!writeArtworkImage(psdExport,2,0,false,95))return false;QFile psd(psdExport);if(!psd.open(QIODevice::ReadOnly)||psd.read(4)!="8BPS"||psd.size()!=40+3*32*24)return false;
+        closePanel();
         selectionPanel();QApplication::processEvents();if(optionWindow->findChildren<QToolButton*>("selectionCommand").size()!=9)return false;
         selectOpacity();if(canvas->selectionMask.isNull()||qAlpha(canvas->selectionMask.pixel(0,0))!=255)return false;
         canvas->invertSelection();if(qAlpha(canvas->selectionMask.pixel(0,0))!=0)return false;
@@ -4428,6 +4560,13 @@ public:
         if(canvas->samplePatch(QPointF(0,0),true).pixelColor(4,4)!=QColor(Qt::blue))return false;
         openDocument(rulerOtherArt);if(!canvas->materialLayers.isEmpty())return false;openDocument(materialTestArt);
         if(canvas->materialLayers.size()!=1||document.layers.size()!=2||canvas->materialLayers.first().itemId!=importedMaterial)return false;
+        document.get(document.active).name=L"Material salvo";document.get(document.active).opacity=57;
+        document.background=2;backPanel();QApplication::processEvents();auto* returnButton=optionWindow->findChild<QPushButton*>("backToGallery");if(!returnButton)return false;returnButton->click();
+        if(pages->currentWidget()!=galleryPage||!artworkPreviews.contains(materialTestArt))return false;
+        openDocument(materialTestArt);if(document.layers.size()!=2||document.get(document.active).name!=L"Material salvo"||document.get(document.active).opacity!=57||document.background!=2)return false;
+        const int emptyExport=gallery.add(L"Exportação vazia",false,48,24);openDocument(emptyExport);
+        const QString transparentExport=tmp.filePath("empty.png");if(!writeArtworkImage(transparentExport,0,0,true,95)||QImage(transparentExport).pixelColor(0,0).alpha()!=0)return false;
+        const QString opaqueExport=tmp.filePath("white.png");if(!writeArtworkImage(opaqueExport,0,0,false,95)||QImage(opaqueExport).pixelColor(0,0)!=QColor(Qt::white))return false;
         openGallery();QApplication::processEvents();return pages->currentWidget()==galleryPage;
     }
 };
