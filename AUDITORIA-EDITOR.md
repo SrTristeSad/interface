@@ -18,7 +18,12 @@ A estrutura visual aprovada permanece: barras, ícones e controles flutuantes, p
 - Camadas: tipos registrados ainda não organizam objetos em hierarquia; faltam composição completa, miniaturas individuais de todo tipo, exportação de camada, retículas, PSD editável.
 - Pincéis: falta prévia produzida pelo motor; importação local não é compatível com QR de terceiros.
 - Transformação, seleção e régua: implementação completa depende do motor, os controles já existentes foram preservados.
-- Faltam histórico/timelapse real, editor de animação (módulo separado), modelos 3D, configurações completas de tablet e gestos, recursos avançados da biblioteca de materiais; serviços comerciais/online fora de escopo.
+- Faltam histórico/timelapse real, editor de vídeo com áudio, modelos 3D, configurações completas de tablet e gestos, recursos avançados da biblioteca de materiais; serviços comerciais/online fora de escopo.
 - Teste Qt/Windows depende do GitHub Actions. O teste do modelo pode ser executado independentemente com CMake -DBUILD_GUI=OFF.
 
 Não há afirmação de paridade completa; esta revisão completa vários painéis e fluxos sem alterar a distribuição das barras.
+
+## Modo de animação
+- Projeto separado, faixa de quadros, criação, importação de imagem, duplicação, exclusão, reordenação, duração por quadro, FPS e reprodução (repetir, ida e volta, uma vez). Onion skin configurável.
+- Persistência dos quadros editáveis e parâmetros, APNG nativo, sequência PNG com manifesto e MP4 com FFmpeg externo.
+- Novos testes de timeline e smoke de animação separados. Não inclui motor de pintura raster nem editor de vídeo com áudio.

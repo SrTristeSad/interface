@@ -21,5 +21,15 @@ int main(){
     CHECK(!d.moveLayer(copy,9999));
     auto vector=d.add(paint::VectorLayer);CHECK(d.get(vector).kind==paint::VectorLayer);CHECK(d.get(d.duplicate()).kind==paint::VectorLayer);
     CHECK(paint::pixels(1754,300,150)==3508);
+    paint::Timeline<int> timeline;CHECK(timeline.insert(10));CHECK(timeline.insert(20));timeline.setDuration(1,3);timeline.setFps(10);
+    CHECK(timeline.frames.size()==2&&timeline.seconds()==0.4);CHECK(timeline.duplicate()&&timeline.frames[2].duration==3);
+    CHECK(timeline.move(2,0)&&timeline.selected==0&&timeline.frames[0].cel==20);
+    CHECK(timeline.erase()&&timeline.frames[0].cel==10);CHECK(timeline.select(1));CHECK(timeline.erase()&&!timeline.erase());
+    CHECK(timeline.insert(30));CHECK(timeline.insert(40));
+    int cursor=2,direction=1;timeline.playback=paint::PlaybackMode::PingPong;CHECK(timeline.advance(cursor,direction)&&cursor==1&&direction==-1);
+    CHECK(timeline.exportOrder()==std::vector<int>({0,1,2,1}));
+    timeline.playback=paint::PlaybackMode::Once;cursor=2;direction=1;CHECK(!timeline.advance(cursor,direction));
+    timeline.playback=paint::PlaybackMode::Loop;CHECK(timeline.advance(cursor,direction)&&cursor==0);
+    timeline.setFps(600);timeline.setDuration(0,0);CHECK(timeline.fps==60&&timeline.frames[0].duration==1);
     std::cout<<"Model OK\n";
 }

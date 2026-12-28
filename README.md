@@ -58,3 +58,19 @@ com organização revisada, cores próprias, textos em português e widgets rede
 O início oferece criação rápida de tela; não carrega uma classificação/galeria externa.
 O desenho do canvas é apenas uma representação da folha. A paridade com todos os 34 estados
 de captura do Lua não foi verificada; controles avançados e persistência de obras não estão concluídos.
+
+## Animação quadro a quadro
+
+Na galeria, escolha **Novo → Animação**, um modelo ou tamanho personalizado e 1–60 FPS.
+A faixa de animação aparece somente nesse tipo de projeto. Adicione quadros vazios ou duplicados,
+importe imagens, arraste para reordenar e abra a configuração de cada quadro para alterar a duração.
+O menu de configuração possui três modos de reprodução e onion skin de anteriores, seguintes ou ambos,
+com até cinco vizinhos de cada lado, opacidade e cores ajustáveis. O projeto .paintproj mantém os quadros
+editáveis, sua duração e as configurações. A galeria salva automaticamente.
+
+A exportação gera PNG animado (APNG) diretamente, sequência PNG com metadados JSON ou MP4
+se FFmpeg com libx264 estiver disponível no PATH. O formato MP4 não mantém transparência.
+O limite é de 240 quadros, dimensões de até 4096 px / 16 milhões de pixels e 600 ticks por quadro.
+O modo usa a composição existente de prévias, imagens importadas, texto e materiais; o motor raster de
+pintura, o editor de vídeo com áudio e codecs embutidos ainda não fazem parte desta implementação.
+Redimensionamento que altera as dimensões é bloqueado no projeto de animação para preservar todos os quadros.

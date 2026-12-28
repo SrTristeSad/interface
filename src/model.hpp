@@ -6,6 +6,7 @@
 #include <vector>
 #include <map>
 #include <cmath>
+#include <utility>
 
 namespace paint {
 struct Item { int id, parent; bool folder; std::wstring name; int width=0,height=0; };
@@ -108,6 +109,51 @@ struct Document {
         get(id); if(solo==id){restore();return;}
         if(!solo) for(auto& l:layers) before[l.id]=l.visible;
         solo=id; for(auto& l:layers) l.visible=l.id==id;
+    }
+};
+// Frame-by-frame timeline, independent from Qt and the future raster engine.
+// Duration is measured in whole ticks at the project's FPS.
+enum class PlaybackMode { Loop=0, PingPong=1, Once=2 };
+template<class Cel> struct Timeline {
+    struct Frame { Cel cel{}; int duration=1; };
+    static constexpr int maxFrames=240, maxDuration=600;
+    std::vector<Frame> frames;
+    int selected=0,fps=12;
+    PlaybackMode playback=PlaybackMode::Loop;
+    void setFps(int value){fps=std::clamp(value,1,60);}
+    void setDuration(int index,int ticks){if(index>=0&&index<int(frames.size()))frames[index].duration=std::clamp(ticks,1,maxDuration);}
+    bool select(int index){if(index<0||index>=int(frames.size()))return false;selected=index;return true;}
+    bool insert(Cel cel,bool after=true,int duration=1){
+        if(frames.size()>=maxFrames)return false;
+        const int index=frames.empty()?0:std::clamp(selected+(after?1:0),0,int(frames.size()));
+        frames.insert(frames.begin()+index,Frame{std::move(cel),std::clamp(duration,1,maxDuration)});selected=index;return true;
+    }
+    bool duplicate(){if(frames.empty())return false;const auto copy=frames[selected];return insert(copy.cel,true,copy.duration);}
+    bool erase(){if(frames.size()<=1)return false;frames.erase(frames.begin()+selected);selected=std::min(selected,int(frames.size())-1);return true;}
+    bool move(int from,int to){
+        if(from<0||to<0||from>=int(frames.size())||to>=int(frames.size())||from==to)return false;
+        if(from<to)std::rotate(frames.begin()+from,frames.begin()+from+1,frames.begin()+to+1);
+        else std::rotate(frames.begin()+to,frames.begin()+from,frames.begin()+from+1);
+        if(selected==from)selected=to;
+        else if(from<to&&selected>from&&selected<=to)--selected;
+        else if(to<from&&selected>=to&&selected<from)++selected;
+        return true;
+    }
+    double seconds()const{long ticks=0;for(const auto& frame:frames)ticks+=frame.duration;return double(ticks)/std::max(1,fps);}
+    // Advance a playback cursor without mutating the frame being edited.
+    bool advance(int& index,int& direction)const{
+        if(frames.empty())return false;
+        const int n=int(frames.size());if(n==1)return playback!=PlaybackMode::Once;
+        int next=index+direction;
+        if(next>=0&&next<n){index=next;return true;}
+        if(playback==PlaybackMode::Once)return false;
+        if(playback==PlaybackMode::Loop){index=next>=n?0:n-1;return true;}
+        direction=-direction;index=std::clamp(index+direction,0,n-1);return true;
+    }
+    std::vector<int> exportOrder()const{
+        std::vector<int> order;for(int i=0;i<int(frames.size());++i)order.push_back(i);
+        if(playback==PlaybackMode::PingPong)for(int i=int(frames.size())-2;i>0;--i)order.push_back(i);
+        return order;
     }
 };
 struct Preset { const wchar_t* name; int w,h,dpi=0; };
