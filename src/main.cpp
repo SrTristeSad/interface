@@ -812,7 +812,7 @@ class MainWindow : public QMainWindow {
     Canvas* canvas=nullptr; QLabel *layerCount=nullptr;
     QWidget *rail=nullptr,*editorMiddle=nullptr; QHBoxLayout* middleLayout=nullptr; QVBoxLayout* railLayout=nullptr;
     QButtonGroup* toolGroup=nullptr;
-    QToolButton *colorDock=nullptr,*quickToggle=nullptr,*brushDock=nullptr,*hideDock=nullptr,*layersDock=nullptr;
+    QToolButton *colorDock=nullptr,*quickToggle=nullptr,*brushDock=nullptr,*hideDock=nullptr,*layersDock=nullptr,*shapeQuick=nullptr;
     QWidget *quickTools=nullptr,*sizeControls=nullptr,*bottomDock=nullptr;
     bool barsHidden=false;
     bool filterMode=false,filterReferenceVisible=false,filterStatusVisible=false;
@@ -1259,7 +1259,7 @@ class MainWindow : public QMainWindow {
         auto addQuick=[&](QString name,QString glyph,std::function<void()> fn){auto* b=tool(name,glyph);h->addWidget(b);connectButton(b,fn);};
         addQuick("Visualização","maximize",[this]{viewPanel();});addQuick("Seleção","square-dashed",[this]{selectionPanel();});
         addQuick("Estabilizador","activity",[this]{stabilizerPanel();});
-        addQuick("Formas","shapes",[this]{shapePanel();});addQuick("Régua","ruler",[this]{rulerPanel();});
+        shapeQuick=tool("Formas","shapes");h->addWidget(shapeQuick);connectButton(shapeQuick,[this]{shapePanel();});addQuick("Régua","ruler",[this]{rulerPanel();});
         addQuick("Materiais","images",[this]{materialsPanel();});addQuick("Preferências","settings-2",[this]{settingsPanel();});
         // Float above the viewport, not in a full-height column that displaces the canvas.
         rail=block("rail");rail->setParent(canvas);rail->setAttribute(Qt::WA_StyledBackground,true);
@@ -2166,14 +2166,142 @@ class MainWindow : public QMainWindow {
         l->addWidget(divider());l->addWidget(label("Afinamento","section"));buildStrokeControls(l,profile,true,true,repaint);
         repaint();visualFinish(l);showPanel("Estabilizador",w,410);
     }
+    // Shape selection is independent from the brush stabilizer. IDs remain local to this panel.
+    enum ShapeType {ShapeOff,ShapeLine,ShapeRectangle,ShapeCircle,ShapePolygon,ShapeArrow,
+                    ShapeEllipse,ShapeRounded,ShapeBezier,ShapePolyline,ShapeBubble};
+    QStringList shapeNames() const {
+        return {"Livre","Reta","Retângulo","Círculo","Polígono","Seta fina","Elipse","Retângulo arred.","Bézier","Polilinha","Balão"};
+    }
+    QVector<int> shapeDiagramIds() const {return {10,0,1,3,5,6,4,2,8,9,7};}
+    void updateShapeQuick(int type){
+        if(!shapeQuick)return;
+        shapeQuick->setIcon(type==ShapeOff?icon("shapes"):diagram("shape",shapeDiagramIds().at(type)));
+        shapeQuick->setToolTip(type==ShapeOff?"Formas · Livre":"Formas · "+shapeNames().at(type));
+    }
+    QPixmap shapeSample(int type) const {
+        QPixmap pm(340,94);pm.fill(QColor("#e8edf3"));
+        QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing,true);
+        const QRectF bounds(104,16,132,62);QPainterPath path,fillPath;
+        const bool brush=optionValues.value("shape.brushLine",false).toBool();
+        const bool fill=type!=ShapeLine&&optionValues.value("shape.fillEnabled",false).toBool();
+        const bool sameColor=optionValues.value("shape.fillCurrent",true).toBool();
+        const QColor fillColor=sameColor?currentColor:optionValues.value("shape.fillColor",QColor(Qt::black)).value<QColor>();
+        const QPointF c=bounds.center();
+        switch(type){
+        case ShapeLine:path.moveTo(bounds.bottomLeft());path.lineTo(bounds.topRight());break;
+        case ShapeRectangle:path.addRect(bounds);break;
+        case ShapeCircle:path.addEllipse(c,31,31);break;
+        case ShapePolygon:{
+            const int sides=std::clamp(optionValues.value("shape.corners",5).toInt(),3,16);
+            for(int i=0;i<sides;++i){const double angle=-1.57079632679+i*6.28318530718/sides;const QPointF pt=c+QPointF(31*std::cos(angle),31*std::sin(angle));if(i==0)path.moveTo(pt);else path.lineTo(pt);}path.closeSubpath();break;
+        }
+        case ShapeArrow:{
+            const QPointF tip(bounds.right(),c.y()),base(bounds.right()-24,c.y());
+            path.moveTo(bounds.left(),c.y());path.lineTo(tip);
+            path.moveTo(base-QPointF(0,13));path.lineTo(tip);path.lineTo(base+QPointF(0,13));
+            fillPath.moveTo(tip);fillPath.lineTo(base-QPointF(0,13));fillPath.lineTo(base+QPointF(0,13));fillPath.closeSubpath();if(fill){path.moveTo(base-QPointF(0,13));path.lineTo(base+QPointF(0,13));}break;
+        }
+        case ShapeEllipse:path.addEllipse(bounds);break;
+        case ShapeRounded:{
+            const double radius=std::min(31.0,optionValues.value("shape.radius",20).toDouble()/100.0*31);
+            path.addRoundedRect(bounds,radius,radius);break;
+        }
+        case ShapeBezier:path.moveTo(bounds.bottomLeft());path.cubicTo(bounds.topLeft(),bounds.topRight(),bounds.bottomRight());break;
+        case ShapePolyline:path.moveTo(bounds.bottomLeft());path.lineTo(c.x()-34,bounds.top());path.lineTo(c.x()+12,bounds.bottom()-12);path.lineTo(bounds.topRight());break;
+        case ShapeBubble:{
+            path.moveTo(c.x()-28,bounds.bottom()-8);path.cubicTo(bounds.left()-32,c.y(),bounds.left(),bounds.top()-12,c.x(),bounds.top());
+            path.cubicTo(bounds.right()+26,bounds.top()-6,bounds.right()+20,bounds.bottom()-5,c.x()+20,bounds.bottom()-8);
+            path.lineTo(c.x()-9,bounds.bottom()+10);path.lineTo(c.x()-4,bounds.bottom()-8);path.closeSubpath();break;
+        }
+        default:return pm;
+        }
+        if(fill){
+            p.setRenderHint(QPainter::Antialiasing,optionValues.value("shape.antialias",true).toBool());
+            if(fillPath.isEmpty()){fillPath=path;fillPath.closeSubpath();}
+            p.fillPath(fillPath,fillColor);
+        }
+        p.setRenderHint(QPainter::Antialiasing,true);
+        QColor stroke=currentColor;stroke.setAlphaF(stroke.alphaF()*(opacityBox?opacityBox->value():100)/100.0);
+        const double width=std::clamp((sizeBox?sizeBox->value():3.0)*.22,1.0,12.0);
+        // The brush path is a schematic outline, not a texture/raster brush rendering.
+        p.setPen(QPen(stroke,width,Qt::SolidLine,brush?Qt::RoundCap:Qt::SquareCap,brush?Qt::RoundJoin:Qt::MiterJoin));p.setBrush(Qt::NoBrush);p.drawPath(path);
+        return pm;
+    }
+    void smartShapeSettings(){
+        if(panelToggle("Forma inteligente"))return;
+        auto* w=block("panel");auto* l=col(w,9,8);
+        auto* enabled=new QCheckBox("Forma inteligente");enabled->setObjectName("smartShapeEnabled");enabled->setChecked(optionValues.value("shape.smart",false).toBool());l->addWidget(enabled);
+        auto* body=block("panel");auto* c=col(body,0,7);l->addWidget(body);body->setEnabled(enabled->isChecked());
+        connect(enabled,&QCheckBox::toggled,body,[=](bool v){optionValues["shape.smart"]=v;body->setEnabled(v);});
+        c->addWidget(label("Básico","section"));
+        auto* timeLine=row(nullptr,0,6);timeLine->addWidget(label("Tempo de ativação"),1);
+        auto* minus=tool("Reduzir tempo","minus");minus->setObjectName("visualStep");minus->setFixedSize(24,27);timeLine->addWidget(minus);
+        auto* seconds=new QDoubleSpinBox;seconds->setObjectName("smartShapeTime");seconds->setProperty("strokeValue",true);seconds->setRange(.1,5.0);seconds->setDecimals(2);seconds->setSingleStep(.05);seconds->setSuffix(" s");seconds->setButtonSymbols(QAbstractSpinBox::NoButtons);seconds->setAlignment(Qt::AlignCenter);seconds->setFixedWidth(72);seconds->setValue(optionValues.value("shape.smart.time",.5).toDouble());timeLine->addWidget(seconds);
+        auto* timeSlider=new QSlider(Qt::Horizontal);timeSlider->setObjectName("visualSlider");timeSlider->setRange(10,500);timeSlider->setSingleStep(5);timeSlider->setValue(qRound(seconds->value()*100));timeLine->addWidget(timeSlider,2);
+        auto* plus=tool("Aumentar tempo","plus");plus->setObjectName("visualStep");plus->setFixedSize(24,27);timeLine->addWidget(plus);c->addLayout(timeLine);
+        connect(minus,&QToolButton::clicked,seconds,&QDoubleSpinBox::stepDown);connect(plus,&QToolButton::clicked,seconds,&QDoubleSpinBox::stepUp);
+        connect(timeSlider,&QSlider::valueChanged,seconds,[=](int v){seconds->setValue(v/100.0);});
+        connect(seconds,&QDoubleSpinBox::valueChanged,timeSlider,[=](double v){QSignalBlocker guard(timeSlider);timeSlider->setValue(qRound(v*100));optionValues["shape.smart.time"]=v;});
+        auto* bezier=visualSlider(c,"shape.smart.bezier","Correção de Bézier",0,100,25,"%");
+        auto* polyline=visualSlider(c,"shape.smart.polyline","Correção de polilinha",0,100,50,"%");
+        auto* resetBasic=button("Restaurar básico","undo-2");resetBasic->setObjectName("smartResetBasic");c->addWidget(resetBasic);
+        connectButton(resetBasic,[=]{seconds->setValue(.5);bezier->setValue(25);polyline->setValue(50);});
+        c->addWidget(divider());c->addWidget(label("Prioridade das formas","section"));
+        const QStringList keys={"line","circle","ellipse","rectangle","polygon","bezier","polyline"};
+        const QStringList captions={"Reta","Círculo","Elipse","Retângulo","Polígono regular","Curva de Bézier","Polilinha"};
+        QVector<QSpinBox*> priorities;
+        for(int i=0;i<keys.size();++i){auto* spin=visualSlider(c,"shape.smart.priority."+keys[i],captions[i],0,200,100,"%");spin->setProperty("shapePriority",true);priorities<<spin;}
+        auto* resetPriority=button("Restaurar prioridades","undo-2");resetPriority->setObjectName("smartResetPriority");c->addWidget(resetPriority);
+        connectButton(resetPriority,[=]{for(auto* spin:priorities)spin->setValue(100);});
+        auto* back=button("Voltar","chevron-left");l->addWidget(back,0,Qt::AlignRight);connectButton(back,[this]{closePanel();shapePanel();});
+        showPanel("Forma inteligente",w,450);
+    }
     void shapePanel(){
         if(panelToggle("Formas"))return;auto* w=block("panel");auto* l=col(w,9,8);
         auto* host=block("panel");auto* detail=col(host,0,7);
-        auto rebuild=[=](int i){replaceVisualBody(host);auto* form=new QFormLayout;auto* child=block("panel");auto* c=col(child,0,7);c->addLayout(form);detail->addWidget(child);
-            choice(form,"shape.mode","Estilo",{"Contorno","Preenchimento","Ambos"});if(i==5)visualSlider(c,"shape.sides","Lados",3,32,5);if(i==2)visualSlider(c,"shape.round","Arredondar",0,100,8,"%");
-            if(i!=0&&i!=6&&i!=8&&i!=9){visualToggle(c,"shape.keep","Manter proporção");auto* f=new QFormLayout;c->addLayout(f);colorField(f,"shape.fill","Preenchimento",Qt::white);}};
-        tiles(l,"shape.type",{"Reta","Retângulo","Arredondado","Círculo","Elipse","Polígono","Seta","Balão","Bézier","Polilinha"},"shape",5,0,rebuild);
-        l->addWidget(divider());l->addWidget(host);rebuild(optionValues.value("shape.type",0).toInt());visualFinish(l);showPanel("Formas",w,510);
+        auto rebuild=[=](int type){
+            replaceVisualBody(host);updateShapeQuick(type);
+            auto* child=block("panel");auto* c=col(child,0,7);detail->addWidget(child);
+            if(type==ShapeOff){
+                auto* smart=new QCheckBox("Forma inteligente");smart->setObjectName("shapeSmartToggle");smart->setChecked(optionValues.value("shape.smart",false).toBool());c->addWidget(smart);
+                connect(smart,&QCheckBox::toggled,child,[this](bool v){optionValues["shape.smart"]=v;});
+                auto* advanced=button("Configurações da forma inteligente","sliders-horizontal");advanced->setObjectName("shapeSmartSettings");c->addWidget(advanced);
+                connectButton(advanced,[this]{smartShapeSettings();});return;
+            }
+            auto* preview=new QLabel;preview->setObjectName("shapeSample");preview->setAlignment(Qt::AlignCenter);preview->setToolTip("Prévia ilustrativa da forma");c->addWidget(preview);
+            auto repaint=[=]{preview->setPixmap(shapeSample(type));};
+            auto* byBrush=new QCheckBox("Traçar com o pincel");byBrush->setObjectName("shapeBrushLine");byBrush->setChecked(optionValues.value("shape.brushLine",false).toBool());c->addWidget(byBrush);
+            if(type==ShapePolygon)visualSlider(c,"shape.corners","Vértices",3,16,5,{},repaint)->setAccessibleName("Vértices do polígono");
+            if(type==ShapeRounded)visualSlider(c,"shape.radius","Raio dos cantos",0,100,20,"%",repaint);
+            if(type==ShapeArrow){
+                auto* arrowForm=new QFormLayout;auto* arrowOptions=block("panel");arrowOptions->setLayout(arrowForm);c->addWidget(arrowOptions);
+                choice(arrowForm,"shape.arrowOrder","Traçado da ponta",{"Em um único traço","A partir da ponta","A partir das extremidades"});
+                arrowOptions->setVisible(byBrush->isChecked());connect(byBrush,&QCheckBox::toggled,arrowOptions,&QWidget::setVisible);
+            }
+            connect(byBrush,&QCheckBox::toggled,child,[=](bool v){optionValues["shape.brushLine"]=v;repaint();});
+            if(type!=ShapeLine){
+                auto* fill=new QCheckBox("Preenchimento");fill->setObjectName("shapeFill");fill->setChecked(optionValues.value("shape.fillEnabled",false).toBool());c->addWidget(fill);
+                auto* fillSettings=block("panel");auto* f=col(fillSettings,0,6);c->addWidget(fillSettings);
+                auto* aa=new QCheckBox("Suavizar bordas");aa->setObjectName("shapeAntialias");aa->setChecked(optionValues.value("shape.antialias",true).toBool());f->addWidget(aa);
+                auto* current=new QCheckBox("Preencher com a cor atual");current->setObjectName("shapeFillCurrent");current->setChecked(optionValues.value("shape.fillCurrent",true).toBool());f->addWidget(current);
+                auto* formHost=block("panel");auto* form=new QFormLayout(formHost);f->addWidget(formHost);
+                auto* colorButton=button("");colorButton->setObjectName("shapeFillColor");form->addRow("Cor de preenchimento",colorButton);
+                auto refreshColor=[=]{const QColor color=optionValues.value("shape.fillColor",QColor(Qt::black)).value<QColor>();colorButton->setText(color.name().toUpper()+" · "+QString::number(qRound(color.alphaF()*100))+"%");colorButton->setStyleSheet(QString("background:%1;color:%2;").arg(color.name(),color.lightness()>145?"#172336":"white"));};
+                refreshColor();connectButton(colorButton,[=]{const QColor chosen=QColorDialog::getColor(optionValues.value("shape.fillColor",QColor(Qt::black)).value<QColor>(),this,"Cor de preenchimento",QColorDialog::ShowAlphaChannel);if(chosen.isValid()){optionValues["shape.fillColor"]=chosen;refreshColor();repaint();}});
+                fillSettings->setEnabled(fill->isChecked());formHost->setEnabled(!current->isChecked());
+                connect(fill,&QCheckBox::toggled,child,[=](bool v){optionValues["shape.fillEnabled"]=v;fillSettings->setEnabled(v);repaint();});
+                connect(aa,&QCheckBox::toggled,child,[=](bool v){optionValues["shape.antialias"]=v;repaint();});
+                connect(current,&QCheckBox::toggled,child,[=](bool v){optionValues["shape.fillCurrent"]=v;formHost->setEnabled(!v);repaint();});
+            }
+            if(sizeBox)connect(sizeBox,&QDoubleSpinBox::valueChanged,child,[=]{repaint();});
+            if(opacityBox)connect(opacityBox,&QSpinBox::valueChanged,child,[=]{repaint();});
+            repaint();
+        };
+        auto* group=tiles(l,"shape.type",shapeNames(),"shape",4,ShapeOff,rebuild,shapeDiagramIds());group->setObjectName("shapeTypes");
+        // Smaller tiles than the general tool catalog, while keeping the labels legible.
+        for(auto* b:group->buttons()){auto* tile=qobject_cast<QToolButton*>(b);tile->setMinimumSize(86,54);tile->setIconSize({40,28});}
+        l->addWidget(divider());l->addWidget(host);rebuild(std::clamp(optionValues.value("shape.type",ShapeOff).toInt(),0,10));
+        visualFinish(l);showPanel("Formas",w,455);
     }
     void rulerPanel(){
         if(panelToggle("Régua"))return;auto* w=block("panel");auto* l=col(w,9,8);
@@ -3080,8 +3208,12 @@ public:
         if(!grab().save(QDir(path).filePath("Editor-Regua.png")))return false;
         closePanel();selectTool(4);stabilizerPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Estabilizador.png")))return false;
-        closePanel();shapePanel();QApplication::processEvents();
+        closePanel();const int previousShape=optionValues.value("shape.type",ShapeOff).toInt();
+        optionValues["shape.type"]=ShapePolygon;shapePanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Formas.png")))return false;
+        closePanel();smartShapeSettings();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Forma-Inteligente.png")))return false;
+        optionValues["shape.type"]=previousShape;updateShapeQuick(previousShape);
         closePanel();selectTool(14);canvasOperationPanel(0);QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Tamanho-Tela.png")))return false;
         closePanel();canvasOperationPanel(1);QApplication::processEvents();
@@ -3310,7 +3442,28 @@ public:
         bleed->setValue(31);mangaApply->click();QApplication::processEvents();if(canvas->mangaSettings.bleed!=31||activePanel!="Visualização")return false;
         closePanel();rulerPanel();if(activePanel!="Régua"||!optionWindow->isVisible())return false;
         closePanel();shapePanel();QApplication::processEvents();
-        if(!optionWindow->isVisible()||optionWindow->findChildren<QToolButton*>("visualTile").size()!=10)return false;
+        if(!optionWindow->isVisible()||optionWindow->findChildren<QToolButton*>("visualTile").size()!=11)return false;
+        auto* shapeTypes=optionWindow->findChild<QButtonGroup*>("shapeTypes");
+        auto* smart=optionWindow->findChild<QCheckBox*>("shapeSmartToggle");if(!shapeTypes||!smart||shapeTypes->checkedId()!=ShapeOff)return false;
+        smart->setChecked(true);
+        auto* smartSettings=optionWindow->findChild<QPushButton*>("shapeSmartSettings");if(!smartSettings)return false;smartSettings->click();QApplication::processEvents();
+        auto* smartTime=optionWindow->findChild<QDoubleSpinBox*>("smartShapeTime");if(!smartTime||!smartTime->isEnabled()||smartTime->minimum()!=.1||smartTime->maximum()!=5.0)return false;
+        int priorityCount=0;QSpinBox* firstPriority=nullptr;for(auto* spin:optionWindow->findChildren<QSpinBox*>())if(spin->property("shapePriority").toBool()){++priorityCount;if(!firstPriority)firstPriority=spin;}
+        if(priorityCount!=7||!firstPriority)return false;
+        smartTime->setValue(1.25);firstPriority->setValue(145);optionWindow->findChild<QPushButton*>("smartResetBasic")->click();
+        if(smartTime->value()!=.5||firstPriority->value()!=145)return false;
+        optionWindow->findChild<QPushButton*>("smartResetPriority")->click();if(firstPriority->value()!=100)return false;
+        closePanel();shapePanel();QApplication::processEvents();shapeTypes=optionWindow->findChild<QButtonGroup*>("shapeTypes");
+        shapeTypes->button(ShapeLine)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(optionWindow->findChild<QCheckBox*>("shapeFill")||!optionWindow->findChild<QCheckBox*>("shapeBrushLine"))return false;
+        shapeTypes->button(ShapePolygon)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto* fill=optionWindow->findChild<QCheckBox*>("shapeFill");auto* fillCurrent=optionWindow->findChild<QCheckBox*>("shapeFillCurrent");
+        if(!fill||!fillCurrent||fillCurrent->isEnabled())return false;fill->setChecked(true);if(!fillCurrent->isEnabled())return false;
+        fillCurrent->setChecked(false);if(optionValues.value("shape.fillCurrent",true).toBool())return false;
+        shapeTypes->button(ShapeArrow)->click();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto* brushLine=optionWindow->findChild<QCheckBox*>("shapeBrushLine");if(!brushLine)return false;brushLine->setChecked(true);
+        if(!shapeQuick->toolTip().contains("Seta fina"))return false;
+        shapeTypes->button(ShapeOff)->click();
         closePanel();canvasPanel();QApplication::processEvents();
         auto canvasTiles=optionWindow->findChildren<QToolButton*>("visualTile");if(canvasTiles.size()!=8)return false;
         canvasTiles.front()->click();QApplication::processEvents();
@@ -3430,7 +3583,7 @@ int main(int argc,char** argv){
       #optionWindow #effectGrid::item:selected { background:#42566d; border:1px solid #9dbbd8; }
       #optionWindow QPushButton#strokeChoice { background:#243449; color:#edf2f7; padding:6px 4px; border:1px solid #405269; border-radius:4px; }
       #optionWindow QPushButton#strokeChoice:checked { background:#526b83; color:white; border-color:#a2bbd4; }
-      #optionWindow #visualValue, #optionWindow #visualValue QLineEdit, #optionWindow QSpinBox[strokeValue="true"], #optionWindow QSpinBox[strokeValue="true"] QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
+      #optionWindow #visualValue, #optionWindow #visualValue QLineEdit, #optionWindow QSpinBox[strokeValue="true"], #optionWindow QSpinBox[strokeValue="true"] QLineEdit, #optionWindow QDoubleSpinBox[strokeValue="true"], #optionWindow QDoubleSpinBox[strokeValue="true"] QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
       #optionWindow #visualStep { background:transparent; border:0; }
       #optionWindow #visualSlider::groove:horizontal { height:6px; background:#111a26; border-radius:3px; }
       #optionWindow #visualSlider::sub-page:horizontal { background:#9bb4d0; border-radius:3px; }
