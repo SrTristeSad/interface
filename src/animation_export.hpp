@@ -41,7 +41,7 @@ inline bool writeAnimatedPng(const QString& path,const QVector<AnimatedPngFrame>
         if(i==0){header=png.header;if(!chunk(out,"IHDR",header))return false;QByteArray ctl;u32(ctl,quint32(frames.size()));u32(ctl,loop?0:1);if(!chunk(out,"acTL",ctl))return false;}
         else if(png.header!=header)return false;
         QByteArray control;u32(control,sequence++);u32(control,read32(header,0));u32(control,read32(header,4));u32(control,0);u32(control,0);
-        u16(control,quint16(qBound(1,frames[i].duration,600)));u16(control,quint16(fps));control.append(char(0));control.append(char(0)); // full-frame replacement
+        u16(control,quint16(qBound(1,frames[i].duration,65535)));u16(control,quint16(fps));control.append(char(0));control.append(char(0)); // full-frame replacement
         if(!chunk(out,"fcTL",control))return false;
         for(const auto& data:png.data){if(i==0){if(!chunk(out,"IDAT",data))return false;}else{QByteArray fdat;u32(fdat,sequence++);fdat+=data;if(!chunk(out,"fdAT",fdat))return false;}}
     }

@@ -68,12 +68,47 @@ O menu de configuração possui três modos de reprodução e onion skin de ante
 com até cinco vizinhos de cada lado, opacidade e cores ajustáveis. O projeto .paintproj mantém os quadros
 editáveis, sua duração e as configurações. A galeria salva automaticamente.
 
-A exportação gera PNG animado (APNG) diretamente, sequência PNG com metadados JSON ou MP4
-se FFmpeg com libx264 estiver disponível no PATH. O formato MP4 não mantém transparência.
-O limite é de 240 quadros, dimensões de até 4096 px / 16 milhões de pixels e 600 ticks por quadro.
-O modo usa a composição existente de prévias, imagens importadas, texto e materiais; o motor raster de
-pintura, o editor de vídeo com áudio e codecs embutidos ainda não fazem parte desta implementação.
-Redimensionamento que altera as dimensões é bloqueado no projeto de animação para preservar todos os quadros.
+Clique na tela ou na faixa de quadros para parar a reprodução. Atalhos: Ctrl+Espaço
+(reproduzir/parar), Ctrl+Enter (adicionar), Ctrl+Delete (excluir). A pele de cebola atualiza ao vivo,
+com cor por vizinho e valores padrão de anteriores e seguintes.
+
+### Modo de vídeo
+
+No menu ⋯ da animação, escolha **Modo de vídeo** ou **Adicionar faixa de áudio**. A conversão
+usa 60 FPS, arredonda as fronteiras cumulativas dos quadros para preservar a duração, retira
+ida e volta e pode ser desfeita/refeita. A faixa expandida aparece somente após a conversão.
+As barras existentes e a faixa convencional não mudam.
+
+- Desenhos: faixas independentes, clipes contíguos; seleção, duração, arrastar, duplicar,
+  excluir, mover entre faixas e composição das imagens na ordem das faixas.
+- Linha do tempo: clique/arraste na régua para posicionar o cursor, Ctrl+roda para zoom,
+  roda para deslocamento horizontal e Shift+roda para rolar faixas. Arraste a régua
+  verticalmente para ajustar a altura. As bordas encaixam nos pontos próximos de clipes e cursor.
+- Áudio: no menu ⋯ adicione uma faixa ou importe um arquivo na posição do cursor. Se houver
+  sobreposição, é criada uma faixa nova. Clique direito ou duplo clique no clipe para
+  configurar início, corte, duração, repetição, volume ou localizar um arquivo ausente.
+  Faixas possuem nome, volume, mudo e exclusão; volume geral pelo menu ⋯.
+- O projeto salva as faixas, clipes, configurações e caminhos locais no formato
+  PaintInterface-animation-2 (.paintproj). Arquivos antigos continuam abrindo.
+  Mantenha os arquivos de áudio originais; se forem movidos, localize-os no clipe.
+- Qt Multimedia reproduz a mistura estéreo PCM a 48 kHz; a mesma mistura é usada na
+  exportação. FFmpeg é necessário para decodificar áudio (inclusive de vídeos) e
+  codificar MP4/MOV. Coloque um ffmpeg.exe com libx264 e AAC ao lado do executável
+  ou instale no PATH. O pacote portátil não inclui FFmpeg; o aplicativo informa a ausência.
+
+### Exportação e limites
+
+A exportação gera PNG animado (APNG), sequência PNG com metadados JSON ou vídeo MP4/MOV
+(H.264/AAC), com resolução original ou 50% e três níveis de qualidade. PNG não possui áudio,
+MP4/MOV não mantêm transparência. Arquivos de áudio ausentes impedem a exportação de vídeo
+para não perder o som silenciosamente. Vídeos possuem até 10 minutos, 12 faixas de cada tipo,
+240 clipes de áudio e 240 quadros por faixa; resolução até 4096 px / 16 milhões de pixels.
+A animação convencional mantém seu limite de 600 ticks por quadro.
+A reprodução limita a prévia a 1024 px e usa cache de 24 imagens; a exportação renderiza
+na resolução selecionada. O modo usa a composição existente de prévias, imagens, texto e
+materiais; **não substitui o futuro motor raster de pintura**. Redimensionamento que altera
+as dimensões é bloqueado para preservar os quadros. A reprodução real em dispositivo de
+áudio e os gestos de mesa digitalizadora precisam de teste manual.
 
 ## Comportamento dos controles
 

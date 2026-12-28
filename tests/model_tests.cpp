@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "video_timeline.hpp"
 #include <iostream>
 #define CHECK(x) do { if(!(x)){std::cerr<<"Failed: " #x "\n";return 1;} }while(0)
 int main(){
@@ -33,5 +34,14 @@ int main(){
     timeline.playback=paint::PlaybackMode::Once;cursor=2;direction=1;CHECK(!timeline.advance(cursor,direction));
     timeline.playback=paint::PlaybackMode::Loop;CHECK(timeline.advance(cursor,direction)&&cursor==0);
     timeline.setFps(600);timeline.setDuration(0,0);CHECK(timeline.fps==60&&timeline.frames[0].duration==1);
+    paint::Timeline<int> video;video.setFps(24);video.insert(1);video.insert(2);video.insert(3);video.insert(4);
+    CHECK(paint::toVideo(video)&&video.fps==60&&paint::durationTicks(video)==10);
+    CHECK(video.frames[0].duration==3&&video.frames[1].duration==2&&paint::frameAt(video,3)==1&&paint::frameAt(video,10)==-1);
+    paint::VideoAudio audio;CHECK(audio.addTrack("Audio 1"));
+    paint::AudioClip sound{"sound.wav",0,60,0,120,70,false};
+    CHECK(audio.add(0,sound)==0);sound.start=30;CHECK(audio.add(0,sound)==1);
+    CHECK(!audio.change(1,0,0,sound));sound.start=60;CHECK(audio.change(1,0,0,sound)&&audio.tracks[0].clips.size()==2);
+    sound.start=120;sound.length=240;CHECK(!paint::VideoAudio::valid(sound));sound.loop=true;
+    CHECK(audio.add(0,sound)==0&&audio.end()==360);CHECK(audio.erase(0,2)&&audio.end()==120);
     std::cout<<"Model OK\n";
 }

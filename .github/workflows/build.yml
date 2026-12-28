@@ -13,6 +13,7 @@ jobs:
         with:
           version: '6.8.3'
           arch: win64_msvc2022_64
+          modules: 'qtmultimedia'
           cache: true
       - name: Configure
         run: cmake -S . -B build -A x64
@@ -20,6 +21,16 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Model tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Prepare FFmpeg for export tests
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-Command ffmpeg).Source | Split-Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Animation smoke test
         shell: pwsh
         run: |
@@ -70,7 +81,7 @@ jobs:
       - name: Capture preview for review
         shell: pwsh
         run: |
-          foreach ($name in @("Inicio", "Nova-Tela", "Nova-Animacao", "Galeria-Vazia", "Galeria", "Galeria-Pasta", "Editor-Efeitos", "Editor-Quadros", "Editor-Regua", "Editor-Tela", "Editor-Estabilizador", "Editor-Formas", "Editor-Tamanho-Tela", "Editor-Animacao")) {
+          foreach ($name in @("Inicio", "Nova-Tela", "Nova-Animacao", "Galeria-Vazia", "Galeria", "Galeria-Pasta", "Editor-Efeitos", "Editor-Quadros", "Editor-Regua", "Editor-Tela", "Editor-Estabilizador", "Editor-Formas", "Editor-Tamanho-Tela", "Editor-Animacao", "Editor-Video")) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "screenshots/$name.png")))
             for ($i = 0; $i -lt $b64.Length; $i += 1000) {
               $len = [Math]::Min(1000, $b64.Length - $i)

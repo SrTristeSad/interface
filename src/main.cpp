@@ -1,5 +1,7 @@
 #include "model.hpp"
 #include "animation_export.hpp"
+#include "video_audio.hpp"
+#include "video_strip.hpp"
 #include "numeric_entry.hpp"
 #include <QProcess>
 #include <QTemporaryDir>
@@ -491,7 +493,7 @@ void renderMaterialPlacement(QPainter& p,const MaterialPlacement& item,const QRe
 class Canvas : public QWidget {
 public:
     paint::Document* doc=nullptr;
-    QVector<QPair<QImage,qreal>> animationGhosts;QImage animationPlaybackImage;
+    QVector<QPair<QImage,qreal>> animationGhosts;QVector<QImage> animationUnderlays,animationOverlays;QImage animationPlaybackImage;
     QVector<MaterialPlacement> materialLayers;
     MaterialPlacement materialDraft;bool materialPlacementActive=false;
     int materialDrag=-1;QPointF materialDragStart;MaterialPlacement materialInitial;
@@ -931,7 +933,9 @@ public:
         p.setRenderHint(QPainter::SmoothPixmapTransform,smooth||scale<=1.0);
         if(!animationPlaybackImage.isNull()){p.drawImage(r,animationPlaybackImage);p.restore();return;}
         for(const auto& ghost:animationGhosts){p.save();p.setOpacity(ghost.second);p.drawImage(r,ghost.first);p.restore();}
+        for(const auto& image:animationUnderlays)p.drawImage(r,image);
         paintPreviewArtwork(p,r);
+        for(const auto& image:animationOverlays)p.drawImage(r,image);
         if(materialPlacementActive)renderMaterialPlacement(p,materialDraft,r);
         if(pasteActive&&!pasteImage.isNull())p.drawImage(QRectF(pasteCenter-QPointF(pasteImage.width()/2.0,pasteImage.height()/2.0),QSizeF(pasteImage.size())),pasteImage);
         if(!selectionOverlay.isNull()){p.setRenderHint(QPainter::SmoothPixmapTransform,false);p.drawImage(r,selectionOverlay);}
@@ -1280,9 +1284,21 @@ bool sameCel(const AnimationCel& a,const AnimationCel& b){
     return true;
 }
 struct AnimationProject {
-    paint::Timeline<AnimationCel> timeline;
-    int onionMode=1,onionCount=1,firstOpacity=35,lastOpacity=40;
+    using Track=paint::Timeline<AnimationCel>;
+    Track timeline;
+    std::vector<Track> extraTracks;
+    paint::VideoAudio audio;
+    bool video=false;int activeDrawing=0;
+    int onionMode=3,onionCount=1,firstOpacity=35,lastOpacity=50;
     QColor pastColor="#ef7979",futureColor="#75b7e7";
+    QVector<QColor> pastColors,futureColors;
+    int drawingCount()const{return 1+int(extraTracks.size());}
+    Track& drawing(int index){return index==0?timeline:extraTracks.at(index-1);}
+    const Track& drawing(int index)const{return index==0?timeline:extraTracks.at(index-1);}
+    Track& active(){return drawing(activeDrawing);}
+    const Track& active()const{return drawing(activeDrawing);}
+    int duration()const{int n=paint::durationTicks(timeline);if(video){for(const auto& t:extraTracks)n=std::max(n,paint::durationTicks(t));n=std::max(n,audio.end());}return n;}
+    QColor ghostColor(bool past,int distance)const{const auto& colors=past?pastColors:futureColors;return distance<=colors.size()&&colors[distance-1].isValid()?colors[distance-1]:past?pastColor:futureColor;}
 };
 struct EditSnapshot {
     AnimationCel cel;AnimationProject animation;bool animated=false;
@@ -1290,10 +1306,12 @@ struct EditSnapshot {
 bool sameEdit(const EditSnapshot& a,const EditSnapshot& b){
     if(a.animated!=b.animated)return false;
     if(!a.animated)return sameCel(a.cel,b.cel);
-    const auto& x=a.animation.timeline;const auto& y=b.animation.timeline;
-    if(x.fps!=y.fps||x.playback!=y.playback||x.frames.size()!=y.frames.size())return false;
-    for(size_t i=0;i<x.frames.size();++i)if(x.frames[i].duration!=y.frames[i].duration||!sameCel(x.frames[i].cel,y.frames[i].cel))return false;
-    return true;
+    const auto& x=a.animation;const auto& y=b.animation;
+    if(x.video!=y.video||x.drawingCount()!=y.drawingCount()||!(x.audio==y.audio))return false;
+    for(int i=0;i<x.drawingCount();++i){const auto& t=x.drawing(i);const auto& u=y.drawing(i);
+        if(t.fps!=u.fps||t.playback!=u.playback||t.frames.size()!=u.frames.size())return false;
+        for(size_t j=0;j<t.frames.size();++j)if(t.frames[j].duration!=u.frames[j].duration||!sameCel(t.frames[j].cel,u.frames[j].cel))return false;
+    }return true;
 }
 class GalleryList final:public QListWidget {
     QTimer hold;QPoint origin;bool held=false;
@@ -1334,15 +1352,15 @@ class MainWindow : public QMainWindow {
     QToolButton *undoDock=nullptr,*redoDock=nullptr;
     EditSnapshot snapshot(){
         EditSnapshot result;result.animated=animations.contains(currentArtwork);
-        if(result.animated){result.animation=animations[currentArtwork];auto& t=result.animation.timeline;t.frames[t.selected].cel=liveCel(false);for(auto& f:t.frames)f.cel.preview=QImage();}
+        if(result.animated){result.animation=animations[currentArtwork];auto& t=result.animation.active();t.frames[t.selected].cel=liveCel(false);for(int i=0;i<result.animation.drawingCount();++i)for(auto& f:result.animation.drawing(i).frames)f.cel.preview=QImage();}
         else result.cel=liveCel(false);
-        if(result.animated){for(auto& f:result.animation.timeline.frames)f.cel.doc.restore();}else result.cel.doc.restore();
+        if(result.animated){for(int i=0;i<result.animation.drawingCount();++i)for(auto& f:result.animation.drawing(i).frames)f.cel.doc.restore();}else result.cel.doc.restore();
         return result;
     }
     qint64 editBytes(const EditSnapshot& state,QSet<qint64>& keys)const{
         qint64 bytes=0;auto include=[&](const QImage& img){if(!img.isNull()&&!keys.contains(img.cacheKey())){keys.insert(img.cacheKey());bytes+=img.sizeInBytes();}};
         auto cel=[&](const AnimationCel& c){include(c.source);include(c.selection);for(const auto& m:c.materials)include(m.image);};
-        if(state.animated)for(const auto& f:state.animation.timeline.frames)cel(f.cel);else cel(state.cel);return bytes;
+        if(state.animated){for(int i=0;i<state.animation.drawingCount();++i)for(const auto& f:state.animation.drawing(i).frames)cel(f.cel);}else cel(state.cel);return bytes;
     }
     void updateHistoryButtons(){if(undoDock)undoDock->setEnabled(!undoHistory.empty());if(redoDock)redoDock->setEnabled(!redoHistory.empty());}
     void resetHistory(){
@@ -1353,6 +1371,7 @@ class MainWindow : public QMainWindow {
         auto now=snapshot();
         if(!sameEdit(historyCurrent,now)){
             undoHistory.push_back(std::move(historyCurrent));redoHistory.clear();historyCurrent=std::move(now);
+            if(historyCurrent.animated){rememberCurrentArtwork();refreshAnimationStrip();}
             QSet<qint64> keys;qint64 bytes=editBytes(historyCurrent,keys);
             size_t retained=0;for(auto it=undoHistory.rbegin();it!=undoHistory.rend();++it){bytes+=editBytes(*it,keys);if(bytes>256ll*1024*1024||retained>=32)break;++retained;}
             if(undoHistory.size()>retained)undoHistory.erase(undoHistory.begin(),undoHistory.end()-retained);
@@ -1367,8 +1386,8 @@ class MainWindow : public QMainWindow {
         to.push_back(std::move(historyCurrent));auto state=std::move(from.back());from.pop_back();
         if(state.animated){
             // Onion settings, like the view, are not content history.
-            const auto old=animations[currentArtwork];state.animation.onionMode=old.onionMode;state.animation.onionCount=old.onionCount;state.animation.firstOpacity=old.firstOpacity;state.animation.lastOpacity=old.lastOpacity;state.animation.pastColor=old.pastColor;state.animation.futureColor=old.futureColor;
-            animations[currentArtwork]=std::move(state.animation);applyAnimationCel();
+            const auto old=animations[currentArtwork];state.animation.onionMode=old.onionMode;state.animation.onionCount=old.onionCount;state.animation.firstOpacity=old.firstOpacity;state.animation.lastOpacity=old.lastOpacity;state.animation.pastColor=old.pastColor;state.animation.futureColor=old.futureColor;state.animation.pastColors=old.pastColors;state.animation.futureColors=old.futureColors;
+            animations[currentArtwork]=std::move(state.animation);videoTick=state.animated&&animations[currentArtwork].video?paint::frameStart(animations[currentArtwork].active(),animations[currentArtwork].active().selected):0;videoLane=animations[currentArtwork].activeDrawing;videoClip=animations[currentArtwork].active().selected;applyAnimationCel();
         }else{
             auto& cel=state.cel;document=cel.doc;canvas->doc=&document;canvas->sourceImage=cel.source;canvas->previewLayerId=cel.previewLayer;canvas->colorMode=cel.colorMode;canvas->refreshColorPreview();
             canvas->textDrafts=cel.text;canvas->selectedText=-1;canvas->frameDrafts=cel.panels;canvas->frameSelected.clear();canvas->materialLayers=cel.materials;canvas->setSelection(cel.selection);setSelectionLayer(false);optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();
@@ -1381,7 +1400,12 @@ class MainWindow : public QMainWindow {
     QPushButton *animationPlay=nullptr,*animationAdd=nullptr,*animationSettings=nullptr,*animationMore=nullptr;
     QLabel* animationSummary=nullptr;
     QTimer animationTimer;QElapsedTimer animationClock;qint64 animationTicks=0;bool animationPlaying=false;int animationCursor=0,animationDirection=1;
-    QVector<QImage> playbackCache;
+    QMap<int,QImage> playbackCache;
+    VideoStrip* videoStrip=nullptr;
+    int videoTick=0,videoLane=0,videoClip=0,videoHeight=208,videoStartTick=0;
+    paint::AudioPreview audioPreview;
+    bool videoAudioClock=false;QPointer<QWidget> playbackStopTarget;
+
     QMap<int,QImage> importedImages,artworkPreviews;
     QMap<int,paint::Document> documentsByArt;QMap<int,int> previewLayersByArt;
     QMap<int,int> canvasColorModes,canvasDpi;
@@ -1520,7 +1544,14 @@ class MainWindow : public QMainWindow {
         }
         if(e->type()==QEvent::MouseButtonPress&&target&&static_cast<QMouseEvent*>(e)->button()==Qt::LeftButton&&
            !QApplication::activePopupWidget()&&openNumericField(target,static_cast<QMouseEvent*>(e)))return true;
-        if(animationPlaying&&watched==canvas&&(e->type()==QEvent::MouseButtonPress||e->type()==QEvent::MouseButtonRelease||e->type()==QEvent::MouseMove||e->type()==QEvent::TabletPress||e->type()==QEvent::TabletMove||e->type()==QEvent::TabletRelease||e->type()==QEvent::Wheel)){e->accept();return true;}
+        if(playbackStopTarget&&target==playbackStopTarget&&(e->type()==QEvent::MouseButtonRelease||e->type()==QEvent::TabletRelease)){playbackStopTarget.clear();e->accept();return true;}
+        if(animationPlaying&&target&&(target==canvas||target==animationStrip||animationStrip->isAncestorOf(target)||target==videoStrip)){
+            if(press){playbackStopTarget=target;stopAnimation();e->accept();return true;}
+            if(e->type()==QEvent::MouseMove||e->type()==QEvent::TabletMove||e->type()==QEvent::Wheel){e->accept();return true;}
+        }
+        if(!animationPlaying&&watched==canvas&&press&&pages&&pages->currentWidget()==editor){
+            auto* a=currentAnimation();if(a&&a->video&&paint::frameAt(a->active(),videoTick)<0){notice("Selecione um clipe de desenho para editar.");e->accept();return true;}
+        }
         if(watched==galleryPage&&e->type()==QEvent::DragEnter){auto* drag=static_cast<QDragEnterEvent*>(e);if(drag->mimeData()->hasUrls()){drag->acceptProposedAction();return true;}}
         if(watched==galleryPage&&e->type()==QEvent::Drop){auto* drop=static_cast<QDropEvent*>(e);if(drop->mimeData()->hasUrls()){int imported=0;for(const auto& url:drop->mimeData()->urls())if(url.isLocalFile()){const auto path=url.toLocalFile();if(path.endsWith(".paintproj",Qt::CaseInsensitive)?importProject(path):importImageFile(path))++imported;}notice(QString("%1 arquivo(s) importado(s).").arg(imported));drop->acceptProposedAction();return true;}}
 
@@ -1687,35 +1718,69 @@ class MainWindow : public QMainWindow {
         const double factor=std::min(1.0,256.0/std::max(document.width,document.height));
         cel.preview=renderArtwork(QSize(std::max(1,qRound(document.width*factor)),std::max(1,qRound(document.height*factor))),true);return cel;
     }
+    QJsonArray drawingData(const AnimationProject::Track& track,const QString& name){
+        QJsonArray frames;for(const auto& frame:track.frames)frames.append(QJsonObject{{"duration",frame.duration},{"cel",celData(frame.cel,name)}});return frames;
+    }
+    QJsonArray colorData(const QVector<QColor>& colors){QJsonArray result;for(const auto& c:colors)result.append(c.name());return result;}
     QJsonObject projectData(int id){
         const auto name=QString::fromStdWString(gallery.get(id).name);
         if(!animations.contains(id))return celData(storedCel(id),name);
         const auto& project=animations[id];const auto& t=project.timeline;
         if(t.frames.empty())return celData(storedCel(id),name);
-        QJsonArray frames;for(const auto& frame:t.frames)frames.append(QJsonObject{{"duration",frame.duration},{"cel",celData(frame.cel,name)}});
-        // A lightweight top-level thumbnail and dimensions identify an animation without duplicating a full cel.
-        return {{"format","PaintInterface-animation-1"},{"name",name},{"width",t.frames.front().cel.doc.width},{"height",t.frames.front().cel.doc.height},
+        QJsonObject result{{"format","PaintInterface-animation-1"},{"name",name},{"width",t.frames.front().cel.doc.width},{"height",t.frames.front().cel.doc.height},
             {"fps",t.fps},{"playback",int(t.playback)},{"selected",t.selected},{"onionMode",project.onionMode},{"onionCount",project.onionCount},
-            {"firstOpacity",project.firstOpacity},{"lastOpacity",project.lastOpacity},{"pastColor",project.pastColor.name()},{"futureColor",project.futureColor.name()},{"timeline",frames}};
+            {"firstOpacity",project.firstOpacity},{"lastOpacity",project.lastOpacity},{"pastColor",project.pastColor.name()},{"futureColor",project.futureColor.name()},
+            {"pastColors",colorData(project.pastColors)},{"futureColors",colorData(project.futureColors)},{"timeline",drawingData(t,name)}};
+        if(project.video){
+            QJsonArray tracks,audio;
+            for(const auto& track:project.extraTracks)tracks.append(QJsonObject{{"selected",track.selected},{"frames",drawingData(track,name)}});
+            for(const auto& track:project.audio.tracks){
+                QJsonArray clips;for(const auto& c:track.clips)clips.append(QJsonObject{{"file",QString::fromStdString(c.file)},{"start",c.start},{"length",c.length},{"offset",c.offset},{"sourceLength",c.sourceLength},{"volume",c.volume},{"loop",c.loop}});
+                audio.append(QJsonObject{{"name",QString::fromStdString(track.name)},{"volume",track.volume},{"mute",track.mute},{"clips",clips}});
+            }
+            result["format"]="PaintInterface-animation-2";result["video"]=true;result["activeDrawing"]=project.activeDrawing;result["drawingTracks"]=tracks;result["audioTracks"]=audio;result["masterVolume"]=project.audio.volume;
+        }
+        return result;
     }
     bool loadProjectData(int id,const QJsonObject& o){
-        if(o.value("format").toString()!="PaintInterface-animation-1"){
+        const auto format=o.value("format").toString();const bool video=format=="PaintInterface-animation-2";
+        if(format!="PaintInterface-animation-1"&&!video){
             AnimationCel cel;if(!readCelData(o,cel))return false;storeCel(id,cel);return true;
         }
-        AnimationProject project;auto& t=project.timeline;auto frames=o.value("timeline").toArray();
+        AnimationProject project;project.video=video;auto& t=project.timeline;
         const int w=o.value("width").toInt(),h=o.value("height").toInt();
-        if(w<1||h<1||w>4096||h>4096||qint64(w)*h>16000000||frames.isEmpty()||frames.size()>paint::Timeline<AnimationCel>::maxFrames)return false;
-        t.setFps(o.value("fps").toInt(12));t.playback=paint::PlaybackMode(std::clamp(o.value("playback").toInt(),0,2));
-        project.onionMode=std::clamp(o.value("onionMode").toInt(1),0,3);project.onionCount=std::clamp(o.value("onionCount").toInt(1),1,5);
-        project.firstOpacity=std::clamp(o.value("firstOpacity").toInt(35),0,100);project.lastOpacity=std::clamp(o.value("lastOpacity").toInt(40),0,100);
+        if(w<1||h<1||w>4096||h>4096||qint64(w)*h>16000000)return false;
+        t.setFps(video?60:o.value("fps").toInt(12));t.playback=paint::PlaybackMode(std::clamp(o.value("playback").toInt(),0,2));if(video&&t.playback==paint::PlaybackMode::PingPong)t.playback=paint::PlaybackMode::Loop;
+        project.onionMode=std::clamp(o.value("onionMode").toInt(3),0,3);project.onionCount=std::clamp(o.value("onionCount").toInt(1),1,5);
+        project.firstOpacity=std::clamp(o.value("firstOpacity").toInt(35),0,100);project.lastOpacity=std::clamp(o.value("lastOpacity").toInt(50),0,100);
         const QColor past(o.value("pastColor").toString()),future(o.value("futureColor").toString());if(past.isValid())project.pastColor=past;if(future.isValid())project.futureColor=future;
+        auto readColors=[&](QString key,QVector<QColor>& colors,QColor fallback){for(auto v:o.value(key).toArray()){if(colors.size()>=5)break;QColor c(v.toString());colors.append(c.isValid()?c:fallback);}};
+        readColors("pastColors",project.pastColors,project.pastColor);readColors("futureColors",project.futureColors,project.futureColor);
         qint64 decodedBytes=0;constexpr qint64 maxDecoded=512ll*1024*1024;
-        for(auto value:frames){const auto f=value.toObject();AnimationCel cel;if(!readCelData(f.value("cel").toObject(),cel)||cel.doc.width!=w||cel.doc.height!=h)return false;
-            decodedBytes+=cel.source.sizeInBytes()+cel.preview.sizeInBytes()+cel.selection.sizeInBytes();for(const auto& material:cel.materials)decodedBytes+=material.image.sizeInBytes();
-            if(decodedBytes>maxDecoded)return false;
-            if(!t.insert(std::move(cel),true,f.value("duration").toInt(1)))return false;
+        auto readTrack=[&](AnimationProject::Track& track,const QJsonArray& frames,int selected){
+            if(frames.isEmpty()||frames.size()>AnimationProject::Track::maxFrames)return false;int total=0;
+            for(auto value:frames){const auto f=value.toObject();AnimationCel cel;if(!readCelData(f.value("cel").toObject(),cel)||cel.doc.width!=w||cel.doc.height!=h)return false;
+                decodedBytes+=animationCelBytes(cel);if(decodedBytes>maxDecoded)return false;
+                const int duration=f.value("duration").toInt(1);if(duration<1||duration>(video?paint::videoLimit:AnimationProject::Track::maxDuration))return false;
+                total+=duration;if(video&&total>paint::videoLimit)return false;
+                if(!track.insert(std::move(cel)))return false;track.frames.back().duration=duration;
+            }
+            track.selected=std::clamp(selected,0,int(track.frames.size())-1);return true;
+        };
+        if(!readTrack(t,o.value("timeline").toArray(),o.value("selected").toInt()))return false;
+        if(video){
+            const auto tracks=o.value("drawingTracks").toArray();if(tracks.size()>=paint::maxVideoTracks)return false;
+            for(auto value:tracks){auto v=value.toObject();AnimationProject::Track track;track.fps=60;if(!readTrack(track,v.value("frames").toArray(),v.value("selected").toInt()))return false;project.extraTracks.push_back(std::move(track));}
+            project.activeDrawing=std::clamp(o.value("activeDrawing").toInt(),0,project.drawingCount()-1);
+            project.audio.volume=std::clamp(o.value("masterVolume").toInt(100),0,100);
+            const auto tracksAudio=o.value("audioTracks").toArray();if(tracksAudio.size()>paint::maxVideoTracks)return false;
+            for(auto value:tracksAudio){auto v=value.toObject();if(!project.audio.addTrack(v.value("name").toString().left(100).toStdString()))return false;auto& track=project.audio.tracks.back();track.volume=std::clamp(v.value("volume").toInt(100),0,100);track.mute=v.value("mute").toBool();
+                int lane=int(project.audio.tracks.size())-1;
+                for(auto clip:v.value("clips").toArray()){auto c=clip.toObject();paint::AudioClip item{c.value("file").toString().left(4096).toStdString(),c.value("start").toInt(-1),c.value("length").toInt(0),c.value("offset").toInt(-1),c.value("sourceLength").toInt(0),c.value("volume").toInt(100),c.value("loop").toBool()};
+                    if(project.audio.clipCount()>=paint::maxAudioClips||!project.audio.fits(lane,item))return false;track.clips.push_back(std::move(item));}
+            }
         }
-        t.selected=std::clamp(o.value("selected").toInt(),0,int(t.frames.size())-1);animations[id]=std::move(project);storeCel(id,animations[id].timeline.frames[animations[id].timeline.selected].cel);return true;
+        animations[id]=std::move(project);auto& active=animations[id].active();storeCel(id,active.frames[active.selected].cel);return true;
     }
     QJsonObject celData(AnimationCel cel,const QString& name){
         auto d=cel.doc;d.restore();
@@ -1790,7 +1855,7 @@ class MainWindow : public QMainWindow {
         auto* name=label("");name->setAlignment(Qt::AlignCenter);l->addWidget(name);auto* info=label("");info->setAlignment(Qt::AlignCenter);l->addWidget(info);
         auto* navigation=row();l->addLayout(navigation);auto* prev=button("Anterior");auto* next=button("Próxima");navigation->addWidget(prev);navigation->addStretch();navigation->addWidget(next);
         auto* actions=row();l->addLayout(actions);auto* edit=button("Editar","paintbrush",true);edit->setObjectName("artworkEdit");auto* exp=button("Exportar","download");auto* close=button("Fechar");actions->addWidget(edit);actions->addWidget(exp);actions->addWidget(close);
-        auto refresh=[&]{const auto& a=gallery.get(id);name->setText(QString::fromStdWString(a.name));info->setText(dimensions(a.width,a.height)+(animations.contains(id)?QString(" · Animação · %1 quadros · %2 FPS").arg(int(animations[id].timeline.frames.size())).arg(animations[id].timeline.fps):" · "+QString::number(documentsByArt.contains(id)?int(documentsByArt.value(id).layers.size()):1)+" camada(s)"));image->setPixmap(thumbnail(a).pixmap(288,288));auto i=ids.indexOf(id);prev->setEnabled(i>0);next->setEnabled(i>=0&&i+1<ids.size());};
+        auto refresh=[&]{const auto& a=gallery.get(id);name->setText(QString::fromStdWString(a.name));info->setText(dimensions(a.width,a.height)+(animations.contains(id)?QString(" · %1 · %2 quadros · %3 FPS").arg(animations[id].video?"Vídeo":"Animação").arg(int(animations[id].timeline.frames.size())).arg(animations[id].timeline.fps):" · "+QString::number(documentsByArt.contains(id)?int(documentsByArt.value(id).layers.size()):1)+" camada(s)"));image->setPixmap(thumbnail(a).pixmap(288,288));auto i=ids.indexOf(id);prev->setEnabled(i>0);next->setEnabled(i>=0&&i+1<ids.size());};
         connect(prev,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)-1,id);refresh();});connect(next,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)+1,id);refresh();});
         connect(edit,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);});connect(exp,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);if(animations.contains(id))exportAnimation();else exportImagePanel();});connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
         auto* previousKey=new QShortcut(QKeySequence(Qt::Key_Left),&dialog);connect(previousKey,&QShortcut::activated,prev,&QPushButton::click);
@@ -1915,8 +1980,8 @@ class MainWindow : public QMainWindow {
     }
     void openDocument(int id){
         if(pages->currentWidget()==editor){stopAnimation();commitHistory();historyArt=0;historyTimer.stop();closePanel();rememberCurrentArtwork();}
-        auto& item=gallery.get(id);currentArtwork=id;canvas->animationGhosts.clear();canvas->animationPlaybackImage={};
-        if(animations.contains(id)){auto& t=animations[id].timeline;storeCel(id,t.frames[t.selected].cel);}optionValues.remove("canvas.width");optionValues.remove("canvas.height");
+        auto& item=gallery.get(id);currentArtwork=id;canvas->animationGhosts.clear();canvas->animationUnderlays.clear();canvas->animationOverlays.clear();canvas->animationPlaybackImage={};videoTick=0;videoLane=animations.contains(id)?animations[id].activeDrawing:0;videoClip=animations.contains(id)?animations[id].active().selected:0;
+        if(animations.contains(id)){auto& t=animations[id].active();storeCel(id,t.frames[t.selected].cel);if(animations[id].video){videoTick=paint::frameStart(t,t.selected);videoStrip->startTick=0;videoStrip->firstLane=0;}}optionValues.remove("canvas.width");optionValues.remove("canvas.height");
         if(documentsByArt.contains(id))document=documentsByArt.value(id);
         else{document=paint::Document{};document.width=item.width;document.height=item.height;document.add();}
         showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->rulers=rulerDraftsByArt.value(id);canvas->rulerHandle=-1;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=previewLayersByArt.value(id,document.active);canvas->materialLayers=materialsByArt.value(id);
@@ -2120,9 +2185,185 @@ class MainWindow : public QMainWindow {
     void updateAnimationVisibility(){
         if(!animationBar)return;animationBar->setVisible(animations.contains(currentArtwork)&&!barsHidden&&!filterMode);
     }
+    static double cycleSeconds(const AnimationProject::Track& t){int total=0;for(int i:t.exportOrder())total+=t.frames[i].duration;return double(total)/t.fps;}
+    void refreshVideoOverlays(AnimationProject& a){
+        const auto size=animationRenderSize(a.active().frames[a.active().selected].cel,1024);
+        const int tick=std::clamp(videoTick,0,paint::videoLimit-1);
+        for(int l=0;l<a.drawingCount();++l){if(l==a.activeDrawing)continue;const auto& t=a.drawing(l);int i=paint::frameAt(t,tick);if(i<0)continue;
+            (l<a.activeDrawing?canvas->animationUnderlays:canvas->animationOverlays).append(renderCel(t.frames[i].cel,size,true));}
+    }
+    QImage renderVideo(const AnimationProject& a,int tick,QSize size,bool transparent){
+        QImage output(size,QImage::Format_ARGB32_Premultiplied);if(output.isNull())return {};
+        output.fill(transparent?Qt::transparent:Qt::white);QPainter p(&output);
+        for(int l=0;l<a.drawingCount();++l){const auto& t=a.drawing(l);int index=paint::frameAt(t,tick);if(index>=0)p.drawImage(QPoint(0,0),renderCel(t.frames[index].cel,size,true));}
+        p.end();return output;
+    }
+    std::vector<int> videoBoundaries(const AnimationProject& a)const{
+        std::vector<int> ticks{0,a.duration()};
+        for(int l=0;l<a.drawingCount();++l){int n=0;for(const auto& f:a.drawing(l).frames){n+=f.duration;ticks.push_back(n);}}
+        std::sort(ticks.begin(),ticks.end());ticks.erase(std::unique(ticks.begin(),ticks.end()),ticks.end());return ticks;
+    }
+    void refreshVideoStrip(){
+        auto* a=currentAnimation();if(!a||!a->video||!videoStrip)return;
+        animationStrip->hide();videoStrip->show();animationBar->setFixedHeight(videoHeight);
+        videoStrip->lanes.clear();
+        for(int l=0;l<a->drawingCount();++l){VideoStrip::Lane lane;lane.name=QString("Desenho %1").arg(l+1);auto& t=a->drawing(l);int tick=0;
+            for(int i=0;i<int(t.frames.size());++i){auto& f=t.frames[i];lane.clips.append(VideoStrip::Clip{tick,f.duration,QString("Q%1").arg(i+1),celThumbnail(f.cel),false});tick+=f.duration;}
+            videoStrip->lanes.append(lane);
+        }
+        for(const auto& t:a->audio.tracks){VideoStrip::Lane lane;lane.name=QString::fromStdString(t.name)+(t.mute?" · Mudo":"");lane.audio=true;
+            for(const auto& c:t.clips){const auto path=QString::fromStdString(c.file);lane.clips.append(VideoStrip::Clip{c.start,c.length,QFileInfo(path).completeBaseName(),{},!QFileInfo::exists(path)});}videoStrip->lanes.append(lane);
+        }
+        videoLane=std::clamp(videoLane,0,std::max(0,int(videoStrip->lanes.size())-1));
+        if(videoLane<a->drawingCount())videoClip=a->drawing(videoLane).selected;
+        else if(videoClip>=videoStrip->lanes[videoLane].clips.size())videoClip=-1;
+        videoStrip->selectedLane=videoLane;videoStrip->selectedClip=videoClip;videoStrip->total=std::max(a->duration(),videoTick+1);
+        videoTick=std::clamp(videoTick,0,paint::videoLimit-1);videoStrip->setHead(videoTick);
+        videoStrip->firstLane=std::clamp(videoStrip->firstLane,0,std::max(0,int(videoStrip->lanes.size())-1));videoStrip->revealLane(videoLane);
+        animationSummary->setText(QString("%1 s / %2 s · 60 FPS").arg(videoTick/60.0,0,'f',2).arg(a->duration()/60.0,0,'f',2));
+        animationAdd->setText(videoLane>=a->drawingCount()?"Áudio":"Quadro");animationAdd->setEnabled(!animationPlaying&&(videoLane>=a->drawingCount()||a->active().frames.size()<AnimationProject::Track::maxFrames));
+    }
+    void videoSelect(int lane,int clip){
+        auto* a=currentAnimation();if(!a||!a->video||animationPlaying||lane<0||lane>=a->drawingCount()+int(a->audio.tracks.size()))return;
+        commitHistory();rememberCurrentArtwork();videoLane=lane;videoClip=clip;
+        if(lane<a->drawingCount()){
+            a->activeDrawing=lane;if(clip>=0&&a->active().select(clip))videoTick=paint::frameStart(a->active(),clip);
+            else{int frame=paint::frameAt(a->active(),videoTick);if(frame>=0)a->active().select(frame);else videoTick=paint::frameStart(a->active(),a->active().selected);}
+            applyAnimationCel();
+        }else refreshVideoStrip();
+    }
+    void videoScrub(int tick){
+        auto* a=currentAnimation();if(!a||!a->video||animationPlaying)return;commitHistory();rememberCurrentArtwork();
+        videoTick=std::clamp(tick,0,paint::videoLimit-1);int frame=paint::frameAt(a->active(),videoTick);
+        if(frame>=0){a->active().select(frame);applyAnimationCel();}
+        else{ // Do not edit an invisible cel beyond the selected drawing track.
+            for(int i=0;i<a->drawingCount();++i)if((frame=paint::frameAt(a->drawing(i),videoTick))>=0){a->activeDrawing=i;a->active().select(frame);videoLane=i;applyAnimationCel();return;}
+            refreshVideoStrip();refreshOnionSkin();
+        }
+    }
+    bool convertVideo(bool ask=true){
+        auto* a=currentAnimation();if(!a||animationPlaying)return false;if(a->video)return true;
+        if(ask&&QMessageBox::question(this,"Modo de vídeo","Converter para 60 FPS e ativar faixas de desenho e áudio? A duração será preservada; a reprodução de ida e volta será substituída pela repetição. É possível desfazer a conversão.")!=QMessageBox::Yes)return false;
+        commitHistory();rememberCurrentArtwork();
+        if(!paint::toVideo(a->timeline)){notice("O Modo de Vídeo aceita até 10 minutos.");return false;}
+        a->video=true;videoLane=a->activeDrawing=0;videoClip=a->timeline.selected;videoTick=paint::frameStart(a->timeline,a->timeline.selected);videoStrip->startTick=0;videoStrip->firstLane=0;videoStrip->scale=1.8;
+        refreshAnimationStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();return true;
+    }
+    void addDrawingTrack(){
+        auto* a=currentAnimation();if(!a||!a->video||a->drawingCount()>=paint::maxVideoTracks)return;
+        commitHistory();rememberCurrentArtwork();AnimationProject::Track track;track.fps=60;track.insert(blankCel(document.width,document.height,document.background));
+        track.frames[0].duration=std::max(1,a->duration());a->extraTracks.push_back(std::move(track));a->activeDrawing=a->drawingCount()-1;videoLane=a->activeDrawing;videoClip=0;videoTick=0;applyAnimationCel();commitHistory();galleryAutosave.start();
+    }
+    void deleteDrawingTrack(int lane){
+        auto* a=currentAnimation();if(!a||a->drawingCount()<=1||lane<0||lane>=a->drawingCount())return;
+        if(QMessageBox::question(this,"Excluir faixa","Excluir esta faixa de desenho e seus quadros?")!=QMessageBox::Yes)return;
+        commitHistory();rememberCurrentArtwork();
+        if(lane==0){auto mode=a->timeline.playback;a->timeline=std::move(a->extraTracks.front());a->timeline.playback=mode;a->extraTracks.erase(a->extraTracks.begin());}
+        else a->extraTracks.erase(a->extraTracks.begin()+lane-1);
+        a->activeDrawing=std::min(lane,a->drawingCount()-1);videoLane=a->activeDrawing;videoClip=a->active().selected;videoTick=paint::frameStart(a->active(),videoClip);applyAnimationCel();commitHistory();galleryAutosave.start();
+    }
+    QString chooseAudio(){
+        if(paint::ffmpegPath().isEmpty()){QMessageBox::information(this,"Áudio","Para importar áudio ou extrair áudio de vídeos, coloque ffmpeg.exe ao lado do programa ou instale FFmpeg no PATH.");return {};}
+        return QFileDialog::getOpenFileName(this,"Importar áudio de arquivo",{},"Áudio e vídeo (*.wav *.mp3 *.ogg *.flac *.m4a *.aac *.opus *.mp4 *.mov *.mkv *.webm *.avi);;Todos os arquivos (*)");
+    }
+    void importVideoAudio(bool newTrack=false){
+        auto* a=currentAnimation();if(!a||animationPlaying)return;
+        auto path=chooseAudio();if(path.isEmpty())return;QByteArray pcm;
+        if(!paint::decodeAudio(path,pcm)){notice("Não foi possível decodificar o áudio.");return;}
+        int length=paint::decodedTicks(pcm);if(!a->video&&!convertVideo())return;a=currentAnimation();
+        commitHistory();rememberCurrentArtwork();int start=std::clamp(videoTick,0,paint::videoLimit-1);
+        paint::AudioClip clip{QFileInfo(path).absoluteFilePath().toStdString(),start,std::min(length,paint::videoLimit-start),0,length,100,false};
+        int lane=newTrack?-1:videoLane-a->drawingCount();int result=a->audio.add(lane,std::move(clip));if(result<0){notice("Não há espaço para outro clipe de áudio.");return;}
+        videoLane=a->drawingCount()+result;videoClip=int(a->audio.tracks[result].clips.size())-1;refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void addEmptyAudioTrack(){
+        auto* a=currentAnimation();if(!a||!a->video)return;commitHistory();if(!a->audio.addTrack("Áudio "+std::to_string(a->audio.tracks.size()+1))){notice("Limite de faixas.");return;}
+        videoLane=a->drawingCount()+int(a->audio.tracks.size())-1;videoClip=-1;refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void masterVolumeDialog(){
+        auto* a=currentAnimation();if(!a||!a->video)return;bool accepted=false;int volume=QInputDialog::getInt(this,"Volume geral","Volume (%)",a->audio.volume,0,100,1,&accepted);
+        if(accepted){commitHistory();a->audio.volume=volume;commitHistory();galleryAutosave.start();}
+    }
+    void audioTrackDialog(int lane){
+        auto* a=currentAnimation();int index=lane-a->drawingCount();if(index<0||index>=int(a->audio.tracks.size()))return;auto& track=a->audio.tracks[index];
+        QDialog dialog(this);dialog.setWindowTitle("Faixa de áudio");auto* layout=col(&dialog,12,8);auto* form=new QFormLayout;layout->addLayout(form);
+        auto* name=new QLineEdit(QString::fromStdString(track.name));name->setMaxLength(100);form->addRow("Nome",name);
+        auto* volume=new QSpinBox;volume->setRange(0,100);volume->setSuffix("%");volume->setValue(track.volume);form->addRow("Volume",volume);
+        auto* mute=new QCheckBox("Silenciar faixa");mute->setChecked(track.mute);layout->addWidget(mute);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        if(dialog.exec()!=QDialog::Accepted)return;commitHistory();track.name=name->text().trimmed().left(100).toStdString();track.volume=volume->value();track.mute=mute->isChecked();refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void audioClipDialog(int lane,int index){
+        auto* a=currentAnimation();if(!a)return;int l=lane-a->drawingCount();if(l<0||l>=int(a->audio.tracks.size())||index<0||index>=int(a->audio.tracks[l].clips.size()))return;
+        const auto original=a->audio.tracks[l].clips[index];auto clip=original;
+        QDialog dialog(this);dialog.setWindowTitle("Clipe de áudio");auto* layout=col(&dialog,12,8);auto* form=new QFormLayout;layout->addLayout(form);
+        auto* file=label(QFileInfo(QString::fromStdString(clip.file)).fileName());file->setWordWrap(true);auto* relink=button("Localizar / substituir áudio");form->addRow(file,relink);
+        auto spin=[&](QString title,int min,int max,int value){auto* box=new QSpinBox;box->setRange(min,max);box->setValue(value);form->addRow(title,box);return box;};
+        auto* start=spin("Início (quadros)",0,paint::videoLimit-1,clip.start);auto* offset=spin("Corte inicial (quadros)",0,clip.sourceLength-1,clip.offset);
+        auto* duration=spin("Duração (quadros)",1,paint::videoLimit,clip.length);auto* volume=spin("Volume (%)",0,100,clip.volume);
+        auto* loop=new QCheckBox("Repetir trecho de áudio");loop->setChecked(clip.loop);layout->addWidget(loop);
+        auto* info=label("");info->setWordWrap(true);layout->addWidget(info);
+        auto sync=[&]{offset->setMaximum(clip.sourceLength-1);duration->setMaximum(std::max(1,std::min(paint::videoLimit-start->value(),loop->isChecked()?paint::videoLimit:clip.sourceLength-offset->value())));info->setText(QString("Início: %1 s · Duração: %2 s").arg(start->value()/60.0,0,'f',3).arg(duration->value()/60.0,0,'f',3));};
+        connect(start,&QSpinBox::valueChanged,&dialog,sync);connect(offset,&QSpinBox::valueChanged,&dialog,sync);connect(duration,&QSpinBox::valueChanged,&dialog,sync);connect(loop,&QCheckBox::toggled,&dialog,sync);sync();
+        connect(relink,&QPushButton::clicked,&dialog,[&]{auto path=chooseAudio();if(path.isEmpty())return;QByteArray pcm;if(!paint::decodeAudio(path,pcm)){notice("Áudio inválido.");return;}clip.file=QFileInfo(path).absoluteFilePath().toStdString();clip.sourceLength=paint::decodedTicks(pcm);file->setText(QFileInfo(path).fileName());sync();});
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        if(dialog.exec()!=QDialog::Accepted)return;
+        clip.start=start->value();clip.offset=offset->value();clip.length=duration->value();clip.volume=volume->value();clip.loop=loop->isChecked();
+        commitHistory();if(!a->audio.change(l,index,l,clip)){notice("O clipe se sobrepõe a outro nesta faixa.");return;}refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void duplicateAudio(int lane,int index){
+        auto* a=currentAnimation();int l=lane-a->drawingCount();if(l<0||l>=int(a->audio.tracks.size())||index<0||index>=int(a->audio.tracks[l].clips.size()))return;
+        auto c=a->audio.tracks[l].clips[index];c.start+=c.length;if(c.start>=paint::videoLimit||c.length>paint::videoLimit-c.start){notice("Limite de duração.");return;}
+        commitHistory();int target=a->audio.add(l,c);if(target<0){notice("Não há espaço para duplicar.");return;}videoLane=a->drawingCount()+target;videoClip=int(a->audio.tracks[target].clips.size())-1;refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void deleteVideoSelection(){
+        auto* a=currentAnimation();if(!a||!a->video||animationPlaying)return;
+        if(videoLane<a->drawingCount()){removeAnimationFrame();return;}
+        int l=videoLane-a->drawingCount();commitHistory();if(a->audio.erase(l,videoClip)){videoClip=-1;refreshVideoStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();}
+    }
+    void deleteAudioTrack(int lane){
+        auto* a=currentAnimation();int l=lane-a->drawingCount();if(l<0||l>=int(a->audio.tracks.size()))return;
+        if(QMessageBox::question(this,"Excluir faixa","Excluir a faixa de áudio e seus clipes?")!=QMessageBox::Yes)return;
+        commitHistory();a->audio.tracks.erase(a->audio.tracks.begin()+l);videoLane=a->activeDrawing;videoClip=a->active().selected;refreshVideoStrip();commitHistory();galleryAutosave.start();
+    }
+    void videoOptions(int lane,int clip){
+        auto* a=currentAnimation();if(!a||!a->video)return;videoSelect(lane,clip);QMenu menu;
+        if(lane<a->drawingCount()){
+            if(clip>=0){menu.addAction("Configurar clipe",this,[this]{frameSettingsDialog();});menu.addAction("Duplicar clipe",this,[this]{addAnimationFrame(true);});menu.addAction("Excluir clipe",this,[this]{removeAnimationFrame();})->setEnabled(a->active().frames.size()>1);}
+            menu.addAction("Excluir faixa de desenho",this,[this,lane]{deleteDrawingTrack(lane);})->setEnabled(a->drawingCount()>1);
+        }else{
+            menu.addAction("Configurar faixa",this,[this,lane]{audioTrackDialog(lane);});
+            if(clip>=0){menu.addAction("Configurar / localizar clipe",this,[this,lane,clip]{audioClipDialog(lane,clip);});menu.addAction("Duplicar clipe",this,[this,lane,clip]{duplicateAudio(lane,clip);});menu.addAction("Excluir clipe",this,[this]{deleteVideoSelection();});}
+            menu.addAction("Adicionar áudio",this,[this]{importVideoAudio();});menu.addAction("Excluir faixa",this,[this,lane]{deleteAudioTrack(lane);});
+        }
+        menu.exec(QCursor::pos());
+    }
+    void editVideoClip(int lane,int index,int target,int start,int length,int trim){
+        auto* a=currentAnimation();if(!a||!a->video||animationPlaying)return;commitHistory();rememberCurrentArtwork();
+        if(lane>=a->drawingCount()){
+            int l=lane-a->drawingCount(),dest=target-a->drawingCount();if(l<0||l>=int(a->audio.tracks.size())||index<0||index>=int(a->audio.tracks[l].clips.size()))return;
+            auto c=a->audio.tracks[l].clips[index];c.start=start;c.length=length;
+            if(trim!=0){if(c.loop)c.offset=(c.offset+trim%c.sourceLength+c.sourceLength)%c.sourceLength;else c.offset+=trim;}
+            if(!a->audio.change(l,index,dest,c)){notice("Posição ou duração inválida, ou sobreposição de clipes.");return;}
+            videoLane=target;videoClip=l==dest?index:int(a->audio.tracks[dest].clips.size())-1;videoTick=start;
+        }else{
+            if(target<0||target>=a->drawingCount())return;auto& t=a->drawing(lane);if(index<0||index>=int(t.frames.size()))return;
+            if(target==lane&&length!=t.frames[index].duration){if(paint::durationTicks(t)-t.frames[index].duration+length>paint::videoLimit)return;t.frames[index].duration=std::max(1,length);t.select(index);}
+            else if(target==lane){int to=0;for(int i=0;i<int(t.frames.size());++i){int middle=paint::frameStart(t,i)+t.frames[i].duration/2;if(start>=middle)to=i;}t.move(index,to);}
+            else{
+                auto& dest=a->drawing(target);if(t.frames.size()<=1||dest.frames.size()>=AnimationProject::Track::maxFrames||paint::durationTicks(dest)+t.frames[index].duration>paint::videoLimit){notice("Cada faixa de desenho deve manter pelo menos um clipe.");return;}
+                int to=0;while(to<int(dest.frames.size())&&start>=paint::frameStart(dest,to)+dest.frames[to].duration/2)++to;
+                auto frame=std::move(t.frames[index]);t.frames.erase(t.frames.begin()+index);t.selected=std::min(t.selected,int(t.frames.size())-1);dest.frames.insert(dest.frames.begin()+to,std::move(frame));dest.selected=to;
+            }
+            a->activeDrawing=target;videoLane=target;videoClip=a->active().selected;videoTick=paint::frameStart(a->active(),videoClip);applyAnimationCel();
+        }
+        refreshVideoStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();
+    }
     void refreshAnimationStrip(){
         if(!animationStrip)return;QSignalBlocker guard(animationStrip);
-        auto* a=currentAnimation();if(!a){animationStrip->clear();return;}auto& t=a->timeline;
+        auto* a=currentAnimation();if(!a){animationStrip->clear();if(videoStrip)videoStrip->hide();return;}auto& t=a->active();
+        if(a->video){refreshVideoStrip();return;}
+        animationStrip->show();if(videoStrip)videoStrip->hide();animationBar->setFixedHeight(124);animationAdd->setText("Quadro");
         if(animationStrip->count()!=int(t.frames.size()))animationStrip->clear();
         for(int i=0;i<int(t.frames.size());++i){
             auto& frame=t.frames[i];QPixmap pm(70,48);pm.fill(Qt::white);QPainter p(&pm);auto thumb=celThumbnail(frame.cel);
@@ -2131,13 +2372,18 @@ class MainWindow : public QMainWindow {
             item->setSizeHint({96,76});item->setToolTip(QString("Quadro %1 — %2 s. Clique no quadro selecionado para configurar.").arg(i+1).arg(double(frame.duration)/t.fps,0,'f',2));
         }
         animationStrip->setCurrentRow(t.selected);if(auto* selected=animationStrip->currentItem())animationStrip->scrollToItem(selected);
-        animationSummary->setText(QString("%1 / %2  ·  %3 FPS  ·  %4 s").arg(t.selected+1).arg(int(t.frames.size())).arg(t.fps).arg(t.seconds(),0,'f',2));
+        animationSummary->setText(QString("%1 / %2  ·  %3 FPS  ·  %4 s").arg(t.selected+1).arg(int(t.frames.size())).arg(t.fps).arg(cycleSeconds(t),0,'f',2));
         animationAdd->setEnabled(!animationPlaying&&t.frames.size()<paint::Timeline<AnimationCel>::maxFrames);
     }
     void refreshOnionSkin(){
-        canvas->animationGhosts.clear();auto* a=currentAnimation();
+        canvas->animationGhosts.clear();canvas->animationUnderlays.clear();canvas->animationOverlays.clear();auto* a=currentAnimation();
+        if(!animationPlaying)canvas->animationPlaybackImage={};
+        if(a&&a->video&&!animationPlaying){
+            if(paint::frameAt(a->active(),videoTick)<0){canvas->animationPlaybackImage=renderVideo(*a,videoTick,animationRenderSize(a->timeline.frames[0].cel,1024),a->timeline.frames[0].cel.doc.background!=0);canvas->update();return;}
+            refreshVideoOverlays(*a);
+        }
         if(!a||animationPlaying||a->onionMode==0){canvas->update();return;}
-        auto& t=a->timeline;
+        auto& t=a->active();
         auto add=[&](int index,int distance,QColor tint){
             if(index<0||index>=int(t.frames.size()))return;
             QImage ghost=celThumbnail(t.frames[index].cel).convertToFormat(QImage::Format_ARGB32_Premultiplied);if(ghost.isNull())return;
@@ -2146,11 +2392,11 @@ class MainWindow : public QMainWindow {
             const qreal alpha=a->firstOpacity/100.0*(1-progress+progress*a->lastOpacity/100.0);
             canvas->animationGhosts.append(qMakePair(ghost,alpha));
         };
-        for(int i=a->onionCount;i>=1;--i){if(a->onionMode==1||a->onionMode==3)add(t.selected-i,i,a->pastColor);if(a->onionMode==2||a->onionMode==3)add(t.selected+i,i,a->futureColor);}
+        for(int i=a->onionCount;i>=1;--i){if(a->onionMode==1||a->onionMode==3)add(t.selected-i,i,a->ghostColor(true,i));if(a->onionMode==2||a->onionMode==3)add(t.selected+i,i,a->ghostColor(false,i));}
         canvas->update();
     }
     void applyAnimationCel(){
-        auto* a=currentAnimation();if(!a)return;auto& t=a->timeline;auto& cel=t.frames[t.selected].cel;
+        auto* a=currentAnimation();if(!a)return;auto& t=a->active();auto& cel=t.frames[t.selected].cel;
         storeCel(currentArtwork,cel);document=cel.doc;canvas->doc=&document;canvas->previewLayerId=cel.previewLayer;canvas->colorMode=cel.colorMode;canvas->sourceImage=cel.source;canvas->refreshColorPreview();
         canvas->textDrafts=cel.text;canvas->selectedText=-1;canvas->frameDrafts=cel.panels;canvas->frameSelected.clear();canvas->frameDragging=false;
         canvas->materialLayers=cel.materials;canvas->rulers=cel.rulers;canvas->rulerHandle=-1;canvas->setSelection(cel.selection);setSelectionLayer(false);
@@ -2158,28 +2404,29 @@ class MainWindow : public QMainWindow {
         canvas->lassoDragging=false;canvas->lassoPoints.clear();canvas->textDragMode=0;canvas->cancelEyedropper();refreshReference();updateLayers();refreshAnimationStrip();refreshOnionSkin();canvas->setFocus();
     }
     void switchAnimationFrame(int index){
-        auto* a=currentAnimation();if(!a||animationPlaying||index==a->timeline.selected||index<0||index>=int(a->timeline.frames.size()))return;
-        commitHistory();closePanel();rememberCurrentArtwork();a->timeline.select(index);applyAnimationCel();
+        auto* a=currentAnimation();if(!a||animationPlaying||index==a->active().selected||index<0||index>=int(a->active().frames.size()))return;
+        commitHistory();closePanel();rememberCurrentArtwork();a->active().select(index);if(a->video){videoLane=a->activeDrawing;videoClip=index;videoTick=paint::frameStart(a->active(),index);}applyAnimationCel();
     }
     qint64 animationCelBytes(const AnimationCel& cel)const{
         qint64 size=cel.source.sizeInBytes()+cel.preview.sizeInBytes()+cel.selection.sizeInBytes();for(const auto& mat:cel.materials)size+=mat.image.sizeInBytes();return size;
     }
-    qint64 animationBytes(const AnimationProject& a)const{qint64 size=0;for(const auto& f:a.timeline.frames)size+=animationCelBytes(f.cel);return size;}
+    qint64 animationBytes(const AnimationProject& a)const{qint64 size=0;for(int i=0;i<a.drawingCount();++i)for(const auto& f:a.drawing(i).frames)size+=animationCelBytes(f.cel);return size;}
     void addAnimationFrame(bool copy=false){
         auto* a=currentAnimation();if(!a||animationPlaying)return;
-        commitHistory();closePanel();rememberCurrentArtwork();auto& t=a->timeline;
+        commitHistory();closePanel();rememberCurrentArtwork();auto& t=a->active();
         if(copy&&animationBytes(*a)+animationCelBytes(t.frames[t.selected].cel)>512ll*1024*1024){notice("Limite de memória da animação.");return;}
-        bool added=copy?t.duplicate():t.insert(blankCel(document.width,document.height,document.background));if(!added){notice("Limite de 240 quadros.");return;}
-        applyAnimationCel();commitHistory();galleryAutosave.start();
+        int length=copy||a->video?t.frames[t.selected].duration:1;if(a->video&&paint::durationTicks(t)+length>paint::videoLimit){notice("Limite de 10 minutos.");return;}
+        bool added=copy?t.duplicate():t.insert(blankCel(document.width,document.height,document.background));if(added&&a->video)t.frames[t.selected].duration=length;if(!added){notice("Limite de 240 quadros.");return;}
+        if(a->video){videoLane=a->activeDrawing;videoClip=t.selected;videoTick=paint::frameStart(t,t.selected);}applyAnimationCel();commitHistory();galleryAutosave.start();
     }
     void removeAnimationFrame(){
-        auto* a=currentAnimation();if(!a||animationPlaying||a->timeline.frames.size()<=1)return;
+        auto* a=currentAnimation();if(!a||animationPlaying||a->active().frames.size()<=1)return;
         if(QMessageBox::question(this,"Excluir quadro","Excluir o quadro selecionado?")!=QMessageBox::Yes)return;
-        commitHistory();closePanel();rememberCurrentArtwork();a->timeline.erase();applyAnimationCel();commitHistory();galleryAutosave.start();
+        commitHistory();closePanel();rememberCurrentArtwork();a->active().erase();if(a->video){videoLane=a->activeDrawing;videoTick=paint::frameStart(a->active(),a->active().selected);}applyAnimationCel();commitHistory();galleryAutosave.start();
     }
     void moveAnimationFrame(int from,int to){
         auto* a=currentAnimation();if(!a||animationPlaying)return;
-        commitHistory();closePanel();rememberCurrentArtwork();if(a->timeline.move(from,to)){applyAnimationCel();commitHistory();galleryAutosave.start();}
+        commitHistory();closePanel();rememberCurrentArtwork();if(a->active().move(from,to)){if(a->video){videoLane=a->activeDrawing;videoTick=paint::frameStart(a->active(),a->active().selected);}applyAnimationCel();commitHistory();galleryAutosave.start();}
     }
     void importAnimationFrame(){
         auto* a=currentAnimation();if(!a||animationPlaying)return;
@@ -2189,47 +2436,65 @@ class MainWindow : public QMainWindow {
         closePanel();rememberCurrentArtwork();if(animationBytes(*a)+qint64(document.width)*document.height*4>512ll*1024*1024){notice("Limite de memória da animação.");return;}auto cel=blankCel(document.width,document.height,document.background);
         cel.source=QImage(document.width,document.height,QImage::Format_ARGB32_Premultiplied);if(cel.source.isNull())return;cel.source.fill(Qt::transparent);
         {QPainter p(&cel.source);auto fit=image.size().scaled(cel.source.size(),Qt::KeepAspectRatio);p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(QRect(QPoint((cel.source.width()-fit.width())/2,(cel.source.height()-fit.height())/2),fit),image);}
-        if(a->timeline.insert(std::move(cel))){applyAnimationCel();commitHistory();galleryAutosave.start();}
+        if(a->video&&paint::durationTicks(a->active())+a->active().frames[a->active().selected].duration>paint::videoLimit){notice("Limite de 10 minutos.");return;}int duration=a->video?a->active().frames[a->active().selected].duration:1;
+        if(a->active().insert(std::move(cel))){a->active().frames[a->active().selected].duration=duration;if(a->video){videoLane=a->activeDrawing;videoTick=paint::frameStart(a->active(),a->active().selected);}applyAnimationCel();commitHistory();galleryAutosave.start();}
     }
     void frameSettingsDialog(){
         auto* a=currentAnimation();if(!a||animationPlaying)return;
-        QDialog dialog(this);dialog.setWindowTitle("Quadro "+QString::number(a->timeline.selected+1));auto* layout=col(&dialog,12,8);auto* form=new QFormLayout;layout->addLayout(form);
-        auto* duration=new QSpinBox;duration->setObjectName("animationFrameDuration");duration->setRange(1,paint::Timeline<AnimationCel>::maxDuration);duration->setValue(a->timeline.frames[a->timeline.selected].duration);duration->setSuffix(" quadros");auto* durationRow=new QWidget;auto* dr=row(durationRow,0,6);auto* durationSlider=new QSlider(Qt::Horizontal);durationSlider->setRange(duration->minimum(),duration->maximum());durationSlider->setValue(duration->value());dr->addWidget(duration,0);dr->addWidget(durationSlider,1);form->addRow("Duração",durationRow);
+        QDialog dialog(this);dialog.setWindowTitle("Quadro "+QString::number(a->active().selected+1));auto* layout=col(&dialog,12,8);auto* form=new QFormLayout;layout->addLayout(form);
+        auto* duration=new QSpinBox;duration->setObjectName("animationFrameDuration");duration->setRange(1,a->video?paint::videoLimit-paint::durationTicks(a->active())+a->active().frames[a->active().selected].duration:paint::Timeline<AnimationCel>::maxDuration);duration->setValue(a->active().frames[a->active().selected].duration);duration->setSuffix(" quadros");auto* durationRow=new QWidget;auto* dr=row(durationRow,0,6);auto* durationSlider=new QSlider(Qt::Horizontal);durationSlider->setRange(duration->minimum(),duration->maximum());durationSlider->setValue(duration->value());dr->addWidget(duration,0);dr->addWidget(durationSlider,1);form->addRow("Duração",durationRow);
         connect(durationSlider,&QSlider::valueChanged,duration,&QSpinBox::setValue);connect(duration,&QSpinBox::valueChanged,durationSlider,&QSlider::setValue);
-        auto* seconds=label("");form->addRow("Tempo",seconds);auto sync=[=]{seconds->setText(QString::number(double(duration->value())/a->timeline.fps,'f',3)+" s");};connect(duration,&QSpinBox::valueChanged,&dialog,sync);sync();
+        auto* seconds=label("");form->addRow("Tempo",seconds);auto sync=[=]{seconds->setText(QString::number(double(duration->value())/a->active().fps,'f',3)+" s");};connect(duration,&QSpinBox::valueChanged,&dialog,sync);sync();
         auto* controls=row();layout->addLayout(controls);auto* duplicate=button("Duplicar");auto* erase=button("Excluir");auto* before=button("Mover ←");auto* after=button("Mover →");
         for(auto* b:{duplicate,erase,before,after})controls->addWidget(b);
-        erase->setEnabled(a->timeline.frames.size()>1);before->setEnabled(a->timeline.selected>0);after->setEnabled(a->timeline.selected+1<int(a->timeline.frames.size()));duplicate->setEnabled(a->timeline.frames.size()<paint::Timeline<AnimationCel>::maxFrames);
+        erase->setEnabled(a->active().frames.size()>1);before->setEnabled(a->active().selected>0);after->setEnabled(a->active().selected+1<int(a->active().frames.size()));duplicate->setEnabled(a->active().frames.size()<paint::Timeline<AnimationCel>::maxFrames);
         auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);layout->addWidget(buttons);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         int action=0;connect(duplicate,&QPushButton::clicked,&dialog,[&]{action=1;dialog.accept();});connect(erase,&QPushButton::clicked,&dialog,[&]{action=2;dialog.accept();});
         connect(before,&QPushButton::clicked,&dialog,[&]{action=3;dialog.accept();});connect(after,&QPushButton::clicked,&dialog,[&]{action=4;dialog.accept();});
         if(dialog.exec()!=QDialog::Accepted)return;
-        a->timeline.setDuration(a->timeline.selected,duration->value());
-        if(action==1)addAnimationFrame(true);else if(action==2)removeAnimationFrame();else if(action==3||action==4)moveAnimationFrame(a->timeline.selected,a->timeline.selected+(action==3?-1:1));else refreshAnimationStrip();commitHistory();galleryAutosave.start();
+        if(action==2){removeAnimationFrame();return;}
+        commitHistory();a->active().frames[a->active().selected].duration=duration->value();
+        if(action==1)addAnimationFrame(true);else if(action==2)removeAnimationFrame();else if(action==3||action==4)moveAnimationFrame(a->active().selected,a->active().selected+(action==3?-1:1));else{refreshAnimationStrip();refreshOnionSkin();}commitHistory();galleryAutosave.start();
     }
     void animationSettingsDialog(){
         auto* a=currentAnimation();if(!a||animationPlaying)return;
         QDialog dialog(this);dialog.setWindowTitle("Configurações da animação");dialog.setMinimumWidth(350);auto* l=col(&dialog,14,8);auto* f=new QFormLayout;l->addLayout(f);
         const auto spin=[&](QString title,int low,int high,int value,QString suffix={}){auto* box=new QSpinBox;box->setRange(low,high);box->setValue(value);box->setSuffix(suffix);f->addRow(title,box);return box;};
-        auto* fps=spin("Quadros por segundo",1,60,a->timeline.fps," FPS");fps->setObjectName("animationFps");
-        auto* play=new QComboBox;play->setObjectName("animationPlaybackMode");play->addItems({"Repetir","Ida e volta","Uma vez"});play->setCurrentIndex(int(a->timeline.playback));f->addRow("Reprodução",play);
+        auto* fps=spin("Quadros por segundo",1,60,a->active().fps," FPS");fps->setEnabled(!a->video);fps->setObjectName("animationFps");
+        auto* play=new QComboBox;play->setObjectName("animationPlaybackMode");play->addItems(a->video?QStringList{"Repetir","Uma vez"}:QStringList{"Repetir","Ida e volta","Uma vez"});play->setCurrentIndex(a->video?(a->timeline.playback==paint::PlaybackMode::Once?1:0):int(a->timeline.playback));f->addRow("Reprodução",play);
         l->addWidget(divider());l->addWidget(label("Onion skin","section"));f=new QFormLayout;l->addLayout(f);
         auto* mode=new QComboBox;mode->setObjectName("animationOnionMode");mode->addItems({"Desativado","Quadros anteriores","Quadros seguintes","Anteriores e seguintes"});mode->setCurrentIndex(a->onionMode);f->addRow("Exibir",mode);
         auto* count=spin("Quantidade de quadros",1,5,a->onionCount);auto* first=spin("Opacidade do primeiro",0,100,a->firstOpacity,"%");auto* last=spin("Opacidade relativa do último",0,100,a->lastOpacity,"%");
-        QColor past=a->pastColor,future=a->futureColor;
-        auto colorButton=[&](QString caption,QColor& color){auto* b=button(color.name());b->setIcon(QIcon(colorTile(color,{28,22})));f->addRow(caption,b);QColor* target=&color;connect(b,&QPushButton::clicked,&dialog,[b,target,&dialog]{auto chosen=QColorDialog::getColor(*target,&dialog);if(chosen.isValid()){*target=chosen;b->setText(chosen.name());b->setIcon(QIcon(colorTile(chosen,{28,22})));}});};
-        colorButton("Cor dos anteriores",past);colorButton("Cor dos seguintes",future);
+        auto previous=*a;
+        QVector<QColor> past,future;for(int i=1;i<=5;++i){past.append(a->ghostColor(true,i));future.append(a->ghostColor(false,i));}
+        QVector<QPushButton*> colorButtons;
+        auto preview=[&]{a->onionMode=mode->currentIndex();a->onionCount=count->value();a->firstOpacity=first->value();a->lastOpacity=last->value();a->pastColors=past;a->futureColors=future;
+            for(int i=0;i<colorButtons.size();++i)colorButtons[i]->setVisible(i%5<count->value());refreshOnionSkin();};
+        for(int direction=0;direction<2;++direction){auto* colors=new QWidget;auto* r=row(colors,0,4);auto* values=direction==0?&past:&future;
+            for(int i=0;i<5;++i){auto* b=button(QString::number(i+1));b->setIcon(QIcon(colorTile((*values)[i],{22,22})));b->setToolTip("Cor do quadro "+QString::number(i+1));r->addWidget(b);colorButtons.append(b);
+                connect(b,&QPushButton::clicked,&dialog,[&,b,values,i]{auto chosen=QColorDialog::getColor((*values)[i],&dialog);if(chosen.isValid()){(*values)[i]=chosen;b->setIcon(QIcon(colorTile(chosen,{22,22})));preview();}});}
+            r->addStretch();f->addRow(direction==0?"Anteriores":"Seguintes",colors);
+        }
+        connect(mode,&QComboBox::currentIndexChanged,&dialog,preview);connect(count,&QSpinBox::valueChanged,&dialog,preview);connect(first,&QSpinBox::valueChanged,&dialog,preview);connect(last,&QSpinBox::valueChanged,&dialog,preview);preview();
         auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);l->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        if(dialog.exec()!=QDialog::Accepted)return;
-        a->timeline.setFps(fps->value());a->timeline.playback=paint::PlaybackMode(play->currentIndex());a->onionMode=mode->currentIndex();a->onionCount=count->value();a->firstOpacity=first->value();a->lastOpacity=last->value();a->pastColor=past;a->futureColor=future;
-        rememberCurrentArtwork();refreshAnimationStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();
+        if(dialog.exec()!=QDialog::Accepted){a->onionMode=previous.onionMode;a->onionCount=previous.onionCount;a->firstOpacity=previous.firstOpacity;a->lastOpacity=previous.lastOpacity;a->pastColors=previous.pastColors;a->futureColors=previous.futureColors;refreshOnionSkin();return;}
+        a->timeline.setFps(fps->value());a->timeline.playback=a->video?(play->currentIndex()==1?paint::PlaybackMode::Once:paint::PlaybackMode::Loop):paint::PlaybackMode(play->currentIndex());
+        a->pastColor=past[0];a->futureColor=future[0];rememberCurrentArtwork();refreshAnimationStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();
     }
     void showPlaybackFrame(){
         auto* a=currentAnimation();if(!animationPlaying||!a){stopAnimation();return;}auto& t=a->timeline;
+        if(a->video){
+            const qint64 soundUs=videoAudioClock?audioPreview.elapsedUs():-1;
+            int tick=videoStartTick+int((soundUs>=0?soundUs:animationClock.elapsed()*1000)*60/1000000);
+            if(tick>=a->duration()){if(t.playback==paint::PlaybackMode::Once){stopAnimation();return;}videoStartTick=0;animationClock.restart();videoAudioClock=audioPreview.start(0);tick=0;}
+            videoTick=tick;int boundary=0;for(int n:videoBoundaries(*a)){if(n>tick)break;boundary=n;}
+            if(!playbackCache.contains(boundary)){if(playbackCache.size()>=24)playbackCache.erase(playbackCache.begin());playbackCache[boundary]=renderVideo(*a,tick,animationRenderSize(t.frames[0].cel,1024),t.frames[0].cel.doc.background!=0);}
+            canvas->animationPlaybackImage=playbackCache[boundary];canvas->update();videoStrip->setHead(tick,true);
+            animationSummary->setText(QString("%1 / %2 s · 60 FPS").arg(tick/60.0,0,'f',2).arg(a->duration()/60.0,0,'f',2));animationTimer.start(15);return;
+        }
         if(animationCursor<0||animationCursor>=int(t.frames.size())){stopAnimation();return;}
-        // Limit the playback cache to a single entry per frame at 384px.
-        auto& frame=t.frames[animationCursor];if(playbackCache[animationCursor].isNull())playbackCache[animationCursor]=renderCel(frame.cel,animationRenderSize(frame.cel,384),frame.cel.doc.background!=0);
+        auto& frame=t.frames[animationCursor];if(!playbackCache.contains(animationCursor)){if(playbackCache.size()>=24)playbackCache.erase(playbackCache.begin());playbackCache[animationCursor]=renderCel(frame.cel,animationRenderSize(frame.cel,1024),frame.cel.doc.background!=0);}
         canvas->animationPlaybackImage=playbackCache[animationCursor];canvas->update();
         {QSignalBlocker block(animationStrip);animationStrip->setCurrentRow(animationCursor);animationStrip->scrollToItem(animationStrip->currentItem());}
         animationSummary->setText(QString("%1 / %2  ·  %3 FPS").arg(animationCursor+1).arg(int(t.frames.size())).arg(t.fps));
@@ -2238,16 +2503,22 @@ class MainWindow : public QMainWindow {
     void startAnimation(){
         auto* a=currentAnimation();if(!a||a->timeline.frames.empty()||animationPlaying)return;
         closePanel();rememberCurrentArtwork();refreshAnimationStrip();
-        animationPlaying=true;animationCursor=0;animationDirection=1;animationTicks=0;animationClock.start();playbackCache=QVector<QImage>(int(a->timeline.frames.size()));canvas->animationGhosts.clear();
+        audioPreview.pcm.clear();if(a->video&&a->audio.clipCount()>0){QStringList missing;QApplication::setOverrideCursor(Qt::WaitCursor);audioPreview.pcm=paint::mixAudio(a->audio,a->duration(),&missing);QApplication::restoreOverrideCursor();
+            if(!missing.isEmpty()){notice("Alguns áudios estão ausentes ou inválidos; localize os arquivos nos clipes.");}}
+        animationPlaying=true;animationCursor=0;animationDirection=1;animationTicks=0;animationClock.start();playbackCache.clear();canvas->animationGhosts.clear();
+        videoStartTick=a->video&&videoTick<a->duration()?videoTick:0;videoAudioClock=a->video&&audioPreview.start(videoStartTick);
+        if(a->video&&!audioPreview.pcm.isEmpty()&&!videoAudioClock)notice("Saída de áudio indisponível; reprodução visual mantida.");
         animationPlay->setText("Parar");animationPlay->setIcon(QIcon());
-        rail->setEnabled(false);quickTools->setEnabled(false);sizeControls->setEnabled(false);bottomDock->setEnabled(false);animationStrip->setEnabled(false);animationAdd->setEnabled(false);animationSettings->setEnabled(false);animationMore->setEnabled(false);referenceDock->setEnabled(false);
-        showPlaybackFrame();
+        rail->setEnabled(false);quickTools->setEnabled(false);sizeControls->setEnabled(false);bottomDock->setEnabled(false);
+        animationAdd->setEnabled(false);animationSettings->setEnabled(false);animationMore->setEnabled(false);referenceDock->setEnabled(false);
+        videoStrip->playing=true;canvas->setFocus();showPlaybackFrame();
     }
     void stopAnimation(){
-        if(!animationPlaying)return;animationPlaying=false;animationTimer.stop();playbackCache.clear();
+        if(!animationPlaying)return;animationPlaying=false;animationTimer.stop();playbackCache.clear();audioPreview.stop();audioPreview.pcm.clear();videoAudioClock=false;
         canvas->animationPlaybackImage={};animationPlay->setText("Reproduzir");animationPlay->setIcon(icon("play"));
         for(auto* widget:{rail,quickTools,sizeControls,bottomDock})widget->setEnabled(true);
-        animationStrip->setEnabled(true);animationSettings->setEnabled(true);animationMore->setEnabled(true);referenceDock->setEnabled(true);
+        animationStrip->setEnabled(true);animationSettings->setEnabled(true);animationMore->setEnabled(true);referenceDock->setEnabled(true);if(videoStrip)videoStrip->playing=false;
+        auto* a=currentAnimation();if(a&&a->video){int frame=paint::frameAt(a->active(),videoTick);if(frame>=0&&frame!=a->active().selected){a->active().select(frame);applyAnimationCel();}}
         refreshAnimationStrip();refreshOnionSkin();canvas->update();
     }
     void buildAnimationBar(QVBoxLayout* parentLayout){
@@ -2260,40 +2531,69 @@ class MainWindow : public QMainWindow {
         animationStrip=new AnimationStrip;animationStrip->setObjectName("animationStrip");animationStrip->setViewMode(QListView::IconMode);
         animationStrip->setFlow(QListView::LeftToRight);animationStrip->setWrapping(false);animationStrip->setMovement(QListView::Snap);animationStrip->setIconSize({70,48});animationStrip->setGridSize({96,76});
         animationStrip->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);animationStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);animationStrip->setDragDropMode(QAbstractItemView::InternalMove);animationStrip->setDefaultDropAction(Qt::MoveAction);animationStrip->setSelectionMode(QAbstractItemView::SingleSelection);
-        animationStrip->setSpacing(2);l->addWidget(animationStrip,1);parentLayout->addWidget(animationBar);animationBar->hide();
+        animationStrip->setSpacing(2);l->addWidget(animationStrip,1);
+        videoStrip=new VideoStrip;videoStrip->setObjectName("videoStrip");l->addWidget(videoStrip,1);videoStrip->hide();parentLayout->addWidget(animationBar);animationBar->hide();
+        videoStrip->selectClip=[this](int lane,int clip){videoSelect(lane,clip);};videoStrip->scrub=[this](int tick){videoScrub(tick);};
+        videoStrip->options=[this](int lane,int clip){videoOptions(lane,clip);};videoStrip->edit=[this](int lane,int index,int target,int start,int length,int trim){editVideoClip(lane,index,target,start,length,trim);};
+        videoStrip->resizeHeight=[this](int delta){videoHeight=std::clamp(videoHeight+delta,150,std::max(150,height()/2));animationBar->setFixedHeight(videoHeight);};
+        videoStrip->stopPlayback=[this]{stopAnimation();};
         animationStrip->reorder=[this](int from,int to){moveAnimationFrame(from,to);};
         connect(animationStrip,&QListWidget::currentRowChanged,this,[this](int index){switchAnimationFrame(index);});
         connect(animationStrip,&QListWidget::itemClicked,this,[this](QListWidgetItem*){if(animationStrip->pressedSelected)frameSettingsDialog();});
-        connectButton(animationPlay,[this]{if(animationPlaying)stopAnimation();else startAnimation();});connectButton(animationAdd,[this]{addAnimationFrame();});
+        connectButton(animationPlay,[this]{if(animationPlaying)stopAnimation();else startAnimation();});connectButton(animationAdd,[this]{auto* a=currentAnimation();if(a&&a->video&&videoLane>=a->drawingCount())importVideoAudio();else addAnimationFrame();});
         connectButton(animationSettings,[this]{animationSettingsDialog();});
         connectButton(animationMore,[this]{auto* a=currentAnimation();if(!a)return;QMenu menu;
-            menu.addAction("Configurar quadro",this,[this]{frameSettingsDialog();});menu.addAction("Duplicar quadro",this,[this]{addAnimationFrame(true);});
-            menu.addAction("Importar imagem como quadro",this,[this]{importAnimationFrame();});menu.addAction("Excluir quadro",this,[this]{removeAnimationFrame();})->setEnabled(a->timeline.frames.size()>1);
+            if(!a->video){
+                menu.addAction("Configurar quadro",this,[this]{frameSettingsDialog();});menu.addAction("Duplicar quadro",this,[this]{addAnimationFrame(true);});
+                menu.addAction("Importar imagem como quadro",this,[this]{importAnimationFrame();});menu.addAction("Excluir quadro",this,[this]{removeAnimationFrame();})->setEnabled(a->active().frames.size()>1);
+                menu.addSeparator();menu.addAction("Modo de vídeo",this,[this]{convertVideo();});menu.addAction("Adicionar faixa de áudio",this,[this]{importVideoAudio(true);});
+            }else{
+                menu.addAction("Adicionar faixa de desenho",this,[this]{addDrawingTrack();})->setEnabled(a->drawingCount()<paint::maxVideoTracks);
+                menu.addAction("Adicionar faixa de áudio",this,[this]{importVideoAudio(true);});menu.addAction("Faixa de áudio vazia",this,[this]{addEmptyAudioTrack();});
+                menu.addAction("Importar clipe de áudio",this,[this]{importVideoAudio();});menu.addAction("Importar imagem como quadro",this,[this]{importAnimationFrame();});
+                menu.addAction("Opções da faixa / clipe",this,[this]{videoOptions(videoLane,videoClip);});
+                menu.addAction("Volume geral",this,[this]{masterVolumeDialog();});
+            }
             menu.addAction("Exportar animação",this,[this]{exportAnimation();});menuAt(animationMore,menu);
         });
-        animationTimer.setSingleShot(true);connect(&animationTimer,&QTimer::timeout,this,[this]{auto* a=currentAnimation();if(!a||!a->timeline.advance(animationCursor,animationDirection)){stopAnimation();return;}showPlaybackFrame();});
+        animationTimer.setSingleShot(true);connect(&animationTimer,&QTimer::timeout,this,[this]{auto* a=currentAnimation();if(!a){stopAnimation();return;}if(!a->video&&!a->timeline.advance(animationCursor,animationDirection)){stopAnimation();return;}showPlaybackFrame();});
+    }
+    struct OutputFrame{int index=0,duration=1;};
+    std::vector<OutputFrame> outputFrames(const AnimationProject& a)const{
+        std::vector<OutputFrame> frames;
+        if(a.video){auto boundaries=videoBoundaries(a);for(size_t i=1;i<boundaries.size();++i)frames.push_back({boundaries[i-1],boundaries[i]-boundaries[i-1]});}
+        else for(int i:a.timeline.exportOrder())frames.push_back({i,a.timeline.frames[i].duration});
+        return frames;
+    }
+    QImage renderOutput(const AnimationProject& a,int index,QSize size,bool transparent){
+        return a.video?renderVideo(a,index,size,transparent):renderCel(a.timeline.frames[index].cel,size,transparent);
     }
     bool exportAnimationPng(const QString& path,bool transparent,std::function<bool(int,int)> progress={}){
-        auto* a=currentAnimation();if(!a)return false;auto& t=a->timeline;auto order=t.exportOrder();QVector<paint::AnimatedPngFrame> frames;for(int i:order)frames.append(paint::AnimatedPngFrame{t.frames[i].duration});
+        auto* a=currentAnimation();if(!a)return false;auto& t=a->timeline;auto order=outputFrames(*a);QVector<paint::AnimatedPngFrame> frames;for(auto frame:order)frames.append(paint::AnimatedPngFrame{frame.duration});
         return paint::writeAnimatedPng(path,frames,t.fps,t.playback!=paint::PlaybackMode::Once,[&](int i){
-            if(progress&&!progress(i,int(order.size())))return QImage{};const auto& cel=t.frames[order[i]].cel;return renderCel(cel,QSize(cel.doc.width,cel.doc.height),transparent);
+            if(progress&&!progress(i,int(order.size())))return QImage{};const auto& doc=t.frames[0].cel.doc;return renderOutput(*a,order[i].index,QSize(doc.width,doc.height),transparent);
         });
     }
-    bool exportAnimationVideo(const QString& path,const QString& ffmpeg,std::function<bool(int,int)> progress={}){
-        auto* a=currentAnimation();if(!a||ffmpeg.isEmpty())return false;auto& t=a->timeline;auto order=t.exportOrder();
+    bool exportAnimationVideo(const QString& path,const QString& ffmpeg,std::function<bool(int,int)> progress={},int quality=23,int percent=100){
+        auto* a=currentAnimation();if(!a||ffmpeg.isEmpty())return false;auto& t=a->timeline;auto order=outputFrames(*a);
         if(order.empty())return false;QTemporaryDir folder;if(!folder.isValid())return false;
-        const auto& doc=t.frames.front().cel.doc;const QString tempOutput=folder.filePath("result.mp4");
+        const auto& doc=t.frames.front().cel.doc;bool mov=path.endsWith(".mov",Qt::CaseInsensitive);const QString tempOutput=folder.filePath(mov?"result.mov":"result.mp4");
+        const QSize size(std::max(1,doc.width*percent/100),std::max(1,doc.height*percent/100));
+        const QString wave=folder.filePath("audio.wav");bool withAudio=a->video&&a->audio.clipCount()>0;
+        if(withAudio){QStringList missing;auto pcm=paint::mixAudio(a->audio,a->duration(),&missing);if(!missing.isEmpty()){notice("Localize os áudios ausentes antes de exportar.");return false;}if(pcm.isEmpty()||!paint::writeWave(wave,pcm))return false;}
         // Stream exactly one image for each timeline tick. Avoid concat's default 25fps timestamps,
         // which can lose or lengthen single-tick frames at other FPS values.
-        QProcess process;process.start(ffmpeg,{"-hide_banner","-loglevel","error","-y","-f","rawvideo","-pixel_format","rgba","-video_size",
-            QString("%1x%2").arg(doc.width).arg(doc.height),"-framerate",QString::number(t.fps),"-i","pipe:0",
-            "-an","-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2","-c:v","libx264","-pix_fmt","yuv420p","-movflags","+faststart",tempOutput});
+        QStringList args{"-hide_banner","-loglevel","error","-y","-f","rawvideo","-pixel_format","rgba","-video_size",
+            QString("%1x%2").arg(size.width()).arg(size.height()),"-framerate",QString::number(t.fps),"-i","pipe:0"};
+        if(withAudio)args<<QStringList{"-i",wave,"-map","0:v:0","-map","1:a:0","-c:a","aac","-b:a","192k","-shortest"};else args<<"-an";
+        args<<QStringList{"-vf","pad=ceil(iw/2)*2:ceil(ih/2)*2","-c:v","libx264","-crf",QString::number(quality),"-pix_fmt","yuv420p","-movflags","+faststart",tempOutput};
+        QProcess process;process.start(ffmpeg,args);
         if(!process.waitForStarted(5000))return false;
         auto fail=[&]{process.kill();process.waitForFinished(1000);return false;};
-        int total=0;for(int index:order)total+=t.frames[index].duration;
+        int total=0;for(auto frame:order)total+=frame.duration;
         int tick=0;
-        for(int index:order){
-            const auto& frame=t.frames[index];auto image=renderCel(frame.cel,{doc.width,doc.height},false).convertToFormat(QImage::Format_RGBA8888);
+        for(auto frame:order){
+            auto image=renderOutput(*a,frame.index,size,false).convertToFormat(QImage::Format_RGBA8888);
             if(image.isNull())return fail();const qsizetype size=image.sizeInBytes();
             for(int hold=0;hold<frame.duration;++hold){
                 if(progress&&!progress(tick,total+1))return fail();
@@ -2321,22 +2621,25 @@ class MainWindow : public QMainWindow {
     void exportAnimation(){
         auto* a=currentAnimation();if(!a||animationPlaying)return;closePanel();rememberCurrentArtwork();
         QDialog dialog(this);dialog.setWindowTitle("Exportar animação");auto* l=col(&dialog,12,8);auto* f=new QFormLayout;l->addLayout(f);
-        const QString ffmpeg=QStandardPaths::findExecutable("ffmpeg");auto* format=new QComboBox;format->addItems({"PNG animado (APNG)","Sequência PNG","Vídeo MP4"});f->addRow("Formato",format);
+        const QString ffmpeg=paint::ffmpegPath();auto* format=new QComboBox;format->addItems({"PNG animado (APNG)","Sequência PNG","Vídeo MP4","Vídeo MOV"});f->addRow("Formato",format);
+        auto* resolution=new QComboBox;resolution->addItems({"Original (100%)","Metade (50%)"});f->addRow("Resolução do vídeo",resolution);
+        auto* quality=new QComboBox;quality->addItems({"Alta","Normal","Pequeno"});quality->setCurrentIndex(1);f->addRow("Qualidade do vídeo",quality);
         auto* alpha=new QCheckBox("Fundo transparente");alpha->setChecked(true);l->addWidget(alpha);auto* hint=label("","muted");hint->setWordWrap(true);l->addWidget(hint);
-        auto update=[=]{alpha->setEnabled(format->currentIndex()!=2);hint->setText(format->currentIndex()==2?(ffmpeg.isEmpty()?"MP4 requer FFmpeg instalado e disponível no PATH.":"Exporta o ciclo da animação como vídeo MP4."):(format->currentIndex()==1?"Imagens numeradas e arquivo de duração / FPS.":"Arquivo animado com duração, transparência e repetição."));};connect(format,&QComboBox::currentIndexChanged,&dialog,update);update();
+        auto update=[=]{bool movie=format->currentIndex()>=2;alpha->setEnabled(!movie);resolution->setEnabled(movie);quality->setEnabled(movie);
+            hint->setText(movie?(ffmpeg.isEmpty()?"Vídeo requer FFmpeg no PATH ou ao lado do executável.":"Exporta um ciclo da animação com áudio, quando presente."):(format->currentIndex()==1?"Imagens numeradas e arquivo de duração / FPS (sem áudio).":"Arquivo animado com duração, transparência e repetição (sem áudio)."));};connect(format,&QComboBox::currentIndexChanged,&dialog,update);update();
         auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);l->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         if(dialog.exec()!=QDialog::Accepted)return;int mode=format->currentIndex();bool transparent=alpha->isChecked();
-        if(mode==2&&ffmpeg.isEmpty()){QMessageBox::information(this,"MP4","Instale FFmpeg e adicione-o ao PATH para exportar MP4. APNG e sequência PNG não exigem componentes extras.");return;}
-        QString path=mode==1?QFileDialog::getExistingDirectory(this,"Pasta para sequência PNG"):QFileDialog::getSaveFileName(this,"Salvar animação",QString::fromStdWString(gallery.get(currentArtwork).name)+(mode==0?".png":".mp4"),mode==0?"PNG animado (*.png *.apng)":"Vídeo MP4 (*.mp4)");if(path.isEmpty())return;
+        if(mode>=2&&ffmpeg.isEmpty()){QMessageBox::information(this,"Vídeo","Instale FFmpeg e adicione-o ao PATH ou coloque o executável ao lado do programa. APNG e PNG não exigem componentes extras.");return;}
+        QString path=mode==1?QFileDialog::getExistingDirectory(this,"Pasta para sequência PNG"):QFileDialog::getSaveFileName(this,"Salvar animação",QString::fromStdWString(gallery.get(currentArtwork).name)+(mode==0?".png":mode==3?".mov":".mp4"),mode==0?"PNG animado (*.png *.apng)":mode==3?"Vídeo MOV (*.mov)":"Vídeo MP4 (*.mp4)");if(path.isEmpty())return;
         // Save to a new subfolder to avoid overwriting other frames.
         QProgressDialog progress("Exportando animação…","Cancelar",0,int(a->timeline.frames.size()),this);progress.setWindowModality(Qt::WindowModal);progress.setMinimumDuration(0);
         auto updateProgress=[&](int n,int total){progress.setMaximum(total);progress.setValue(n);QApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);return !progress.wasCanceled();};
         bool ok=false;
         if(mode==0)ok=exportAnimationPng(path,transparent,updateProgress);
-        else if(mode==2)ok=exportAnimationVideo(path,ffmpeg,updateProgress);
+        else if(mode>=2)ok=exportAnimationVideo(path,ffmpeg,updateProgress,quality->currentIndex()==0?18:quality->currentIndex()==2?28:23,resolution->currentIndex()==0?100:50);
         else{
             auto& t=a->timeline;QString root=QDir(path).filePath("Paint-animacao-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz"));QDir dir;
-            if(dir.mkpath(root)){ok=true;QJsonArray durations;for(int i=0;i<int(t.frames.size());++i){if(!updateProgress(i,int(t.frames.size()))){ok=false;break;}const auto& frame=t.frames[i];QString name=QString("quadro_%1.png").arg(i+1,4,10,QChar('0'));auto image=renderCel(frame.cel,{frame.cel.doc.width,frame.cel.doc.height},transparent);if(image.isNull()||!image.save(QDir(root).filePath(name))){ok=false;break;}durations.append(QJsonObject{{"arquivo",name},{"duracaoQuadros",frame.duration}});}
+            if(dir.mkpath(root)){ok=true;QJsonArray durations;const auto order=outputFrames(*a);const auto& doc=t.frames[0].cel.doc;for(int i=0;i<int(order.size());++i){if(!updateProgress(i,int(order.size()))){ok=false;break;}const auto& frame=order[i];QString name=QString("quadro_%1.png").arg(i+1,4,10,QChar('0'));auto image=renderOutput(*a,frame.index,{doc.width,doc.height},transparent);if(image.isNull()||!image.save(QDir(root).filePath(name))){ok=false;break;}durations.append(QJsonObject{{"arquivo",name},{"duracaoQuadros",frame.duration}});}
                 if(ok)ok=writeJson(QDir(root).filePath("animacao.json"),{{"fps",t.fps},{"reproducao",int(t.playback)},{"quadros",durations}});if(!ok)QDir(root).removeRecursively();}
         }
         progress.close();if(ok)notice("Animação exportada.");else if(!progress.wasCanceled())QMessageBox::warning(this,"Exportar animação","Não foi possível exportar a animação.");
@@ -2419,13 +2722,16 @@ class MainWindow : public QMainWindow {
             if(activeTool==4&&quickEyedropper&&canvas->artworkRect().contains(canvas->canvasPoint(point)))return;
             if(!filterMode&&toolPosition==2&&!barsHidden)toolsPanel();
         });
-        auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);editableShortcuts[key]=s;s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,[this,key,fn]{if(animationPlaying){if(key=="Esc")stopAnimation();return;}if(!filterMode||key=="Esc")fn();});};
+        auto shortcut=[&](QString key,std::function<void()> fn){auto* s=new QShortcut(QKeySequence(key),editor);editableShortcuts[key]=s;s->setContext(Qt::WidgetWithChildrenShortcut);connect(s,&QShortcut::activated,this,[this,key,fn]{if(animationPlaying){if(key=="Esc"||key=="Ctrl+Space")stopAnimation();return;}if(!filterMode||key=="Esc")fn();});};
         shortcut("T",[this]{toolsPanel();});shortcut("B",[this]{if(canvas->hasFocus())selectTool(4);});shortcut("E",[this]{if(canvas->hasFocus())selectTool(5);});shortcut("L",[this]{layersPanel();});shortcut("C",[this]{colorPanel();});shortcut("Esc",[this]{if(canvas->cancelEyedropper())return;if(eyedropperLayerTarget&&eyedropperLayerTarget->isVisible()){eyedropperLayerTarget->hide();return;}if(filterMode||dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))closePanel();else backPanel();});
         shortcut("Shift+/",[this]{
             QDialog dialog(this);dialog.setWindowTitle("Atalhos de teclado");auto* l=col(&dialog,12,8);auto* form=new QFormLayout;l->addLayout(form);
-            for(const auto& item:QList<QPair<QString,QString>>{{"Espaço + arrastar","Mover visualização"},{"Z ou Alt + Espaço + arrastar","Zoom"},{"R ou Shift + Espaço + arrastar","Rotacionar visualização"},{"Roda / Shift + roda","Zoom / rotação"},{"Alt + Ctrl + arrastar","Espessura do pincel"},{"Botão direito","Conta-gotas rápido"},{"Ctrl + Z","Desfazer"},{"Ctrl + Y / Ctrl + Shift + Z","Refazer"},{"B / E","Pincel / borracha"},{"[ / ]","Diminuir / aumentar espessura"},{"T / L / C","Ferramentas / camadas / cor"},{"Ctrl + C / X / V","Copiar / recortar / colar"}})form->addRow(label(item.first),label(item.second));
+            for(const auto& item:QList<QPair<QString,QString>>{{"Espaço + arrastar","Mover visualização"},{"Z ou Alt + Espaço + arrastar","Zoom"},{"R ou Shift + Espaço + arrastar","Rotacionar visualização"},{"Roda / Shift + roda","Zoom / rotação"},{"Alt + Ctrl + arrastar","Espessura do pincel"},{"Botão direito","Conta-gotas rápido"},{"Ctrl + Z","Desfazer"},{"Ctrl + Y / Ctrl + Shift + Z","Refazer"},{"B / E","Pincel / borracha"},{"[ / ]","Diminuir / aumentar espessura"},{"T / L / C","Ferramentas / camadas / cor"},{"Ctrl + C / X / V","Copiar / recortar / colar"},{"Ctrl + Espaço","Reproduzir / parar animação"},{"Ctrl + Enter","Adicionar quadro / clipe"},{"Ctrl + Delete","Excluir quadro / clipe"}})form->addRow(label(item.first),label(item.second));
             auto* done=button("Fechar");l->addWidget(done);connect(done,&QPushButton::clicked,&dialog,&QDialog::accept);dialog.exec();
         });
+        shortcut("Ctrl+Space",[this]{if(currentAnimation())startAnimation();});
+        shortcut("Ctrl+Return",[this]{auto* a=currentAnimation();if(a){if(a->video&&videoLane>=a->drawingCount())importVideoAudio();else addAnimationFrame();}});
+        shortcut("Ctrl+Delete",[this]{auto* a=currentAnimation();if(a){if(a->video)deleteVideoSelection();else removeAnimationFrame();}});
         shortcut("Ctrl+Z",[this]{stepHistory(false);});shortcut("Ctrl+Y",[this]{stepHistory(true);});shortcut("Ctrl+Shift+Z",[this]{stepHistory(true);});
         shortcut("Ctrl+C",[this]{if(canvas->hasFocus())copySelection(false);});shortcut("Ctrl+X",[this]{if(canvas->hasFocus())copySelection(true);});shortcut("Ctrl+V",[this]{if(canvas->hasFocus())pasteSelectionPanel();});shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
@@ -2750,7 +3056,7 @@ class MainWindow : public QMainWindow {
     }
     void rememberCurrentArtwork(){
         if(currentArtwork<=0||!canvas||pages->currentWidget()!=editor)return;
-        if(animations.contains(currentArtwork)){auto& t=animations[currentArtwork].timeline;t.frames[t.selected].cel=liveCel();storeCel(currentArtwork,t.frames[t.selected].cel);return;}
+        if(animations.contains(currentArtwork)){auto& t=animations[currentArtwork].active();t.frames[t.selected].cel=liveCel();storeCel(currentArtwork,t.frames[t.selected].cel);return;}
         documentsByArt[currentArtwork]=document;previewLayersByArt[currentArtwork]=canvas->previewLayerId;
         viewDrafts[currentArtwork]=canvas->viewDraft();
         if(prefOn("saveSelection"))selectionsByArt[currentArtwork]=canvas->selectionMask;else selectionsByArt.remove(currentArtwork);
@@ -5523,7 +5829,8 @@ public:
             QPainter p(&canvas->sourceImage);p.setRenderHint(QPainter::Antialiasing);p.setBrush(QColor("#506780"));p.setPen(Qt::NoPen);p.drawEllipse(QPointF(230+130*i,320+((i%2)?-35:35)),70,70);p.end();
             if(i<4)addAnimationFrame();
         }
-        rememberCurrentArtwork();refreshAnimationStrip();refreshOnionSkin();QApplication::processEvents();return grab().save(QDir(path).filePath("Editor-Animacao.png"));
+        rememberCurrentArtwork();refreshAnimationStrip();refreshOnionSkin();QApplication::processEvents();if(!grab().save(QDir(path).filePath("Editor-Animacao.png")))return false;
+        if(!convertVideo(false))return false;addDrawingTrack();addEmptyAudioTrack();QApplication::processEvents();return grab().save(QDir(path).filePath("Editor-Video.png"));
     }
     // Smoke checks for CI: exercise the real screen construction and panel layout.
     bool smokeFailure(int line){QFile log("smoke-failure.txt");if(log.open(QIODevice::WriteOnly|QIODevice::Text))log.write(QByteArray("Falha na verificacao de src/main.cpp: ")+QByteArray::number(line)+"\n");qCritical()<<"Smoke failure at line"<<line;return false;}
@@ -5576,7 +5883,7 @@ public:
         if(currentAnimation()->timeline.frames.size()!=2||canvas->sourceImage.pixelColor(5,5)!=QColor(Qt::red)||document.get(document.active).name!=L"Primeiro quadro")return smokeFailure(__LINE__);
         canvas->sourceImage.fill(Qt::transparent);{QPainter p(&canvas->sourceImage);p.fillRect(40,20,20,20,Qt::blue);}
         currentAnimation()->timeline.setDuration(1,3);switchAnimationFrame(0);
-        if(canvas->sourceImage.pixelColor(5,5)!=QColor(Qt::red)||canvas->sourceImage.pixelColor(45,25).alpha()!=0||!canvas->animationGhosts.isEmpty())return smokeFailure(__LINE__);
+        if(canvas->sourceImage.pixelColor(5,5)!=QColor(Qt::red)||canvas->sourceImage.pixelColor(45,25).alpha()!=0||canvas->animationGhosts.size()!=1)return smokeFailure(__LINE__);
         switchAnimationFrame(1);if(canvas->sourceImage.pixelColor(45,25)!=QColor(Qt::blue)||canvas->animationGhosts.size()!=1)return smokeFailure(__LINE__);
         if(!moveAnimationFrameForTest())return smokeFailure(__LINE__);
         currentAnimation()->timeline.playback=paint::PlaybackMode::PingPong;startAnimation();QApplication::processEvents();
@@ -5590,6 +5897,40 @@ public:
         if(!exportAnimationPng(tmp.filePath("teste.png"),true))return smokeFailure(__LINE__);
         QFile png(tmp.filePath("teste.png"));if(!png.open(QIODevice::ReadOnly))return smokeFailure(__LINE__);auto bytes=png.readAll();if(!bytes.contains("acTL")||!bytes.contains("fcTL")||!bytes.contains("fdAT"))return smokeFailure(__LINE__);
         QImage first(tmp.filePath("teste.png"));if(first.size()!=QSize(96,64)||first.pixelColor(5,5)!=QColor(Qt::red))return smokeFailure(__LINE__);
+        // Live thumbnail and click-to-stop without replaying drawing input.
+        const auto beforeThumbnail=animationStrip->item(a->timeline.selected)->icon().cacheKey();canvas->sourceImage.fill(Qt::green);commitHistory();
+        if(animationStrip->item(a->timeline.selected)->icon().cacheKey()==beforeThumbnail)return smokeFailure(__LINE__);
+        startAnimation();QApplication::processEvents();const auto stopPoint=canvas->rect().center();
+        QMouseEvent stopPress(QEvent::MouseButtonPress,QPointF(stopPoint),QPointF(canvas->mapToGlobal(stopPoint)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(canvas,&stopPress);
+        QMouseEvent stopRelease(QEvent::MouseButtonRelease,QPointF(stopPoint),QPointF(canvas->mapToGlobal(stopPoint)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(canvas,&stopRelease);
+        if(animationPlaying||!canvas->animationPlaybackImage.isNull())return smokeFailure(__LINE__);
+        if(!convertVideo(false)||!currentAnimation()->video||currentAnimation()->timeline.fps!=60||currentAnimation()->duration()!=20||videoStrip->isHidden()||!animationStrip->isHidden())return smokeFailure(__LINE__);
+        stepHistory(false);if(currentAnimation()->video||currentAnimation()->timeline.fps!=12||animationStrip->isHidden())return smokeFailure(__LINE__);
+        stepHistory(true);if(!currentAnimation()->video||currentAnimation()->duration()!=20)return smokeFailure(__LINE__);
+        addDrawingTrack();a=currentAnimation();if(a->drawingCount()!=2||a->activeDrawing!=1||a->active().frames[0].duration!=20)return smokeFailure(__LINE__);
+        canvas->sourceImage=QImage(96,64,QImage::Format_ARGB32_Premultiplied);canvas->sourceImage.fill(Qt::transparent);{QPainter p(&canvas->sourceImage);p.fillRect(60,0,16,16,Qt::yellow);}
+        commitHistory();rememberCurrentArtwork();
+        auto combined=renderVideo(*a,0,{96,64},true);if(combined.pixelColor(5,5)!=QColor(Qt::red)||combined.pixelColor(65,5)!=QColor(Qt::yellow))return smokeFailure(__LINE__);
+        addAnimationFrame();if(a->active().frames.size()!=2||a->active().frames[1].duration!=20)return smokeFailure(__LINE__);
+        editVideoClip(1,1,1,20,12,0);if(a->active().frames[1].duration!=12)return smokeFailure(__LINE__);
+        // PCM mix uses a generated test tone (not music). Test output containers if FFmpeg is installed.
+        QByteArray pcm(paint::bytesPerTick*12,'\0');for(int i=0;i<pcm.size()/2;++i)qToLittleEndian<qint16>(qint16(1000),reinterpret_cast<uchar*>(pcm.data())+i*2);
+        const auto wave=tmp.filePath("sound.wav");if(!paint::writeWave(wave,pcm))return smokeFailure(__LINE__);
+        if(!a->audio.addTrack("Teste"))return smokeFailure(__LINE__);
+        paint::AudioClip clip{wave.toStdString(),3,12,0,12,50,false};if(a->audio.add(0,clip)!=0)return smokeFailure(__LINE__);a->audio.volume=50;
+        a->audio.tracks[0].volume=50;commitHistory();rememberCurrentArtwork();
+        const auto videoData=projectData(restored);if(videoData.value("format").toString()!="PaintInterface-animation-2")return smokeFailure(__LINE__);
+        const auto videoPath=tmp.filePath("video.paintproj");if(!writeJson(videoPath,videoData)||!importProject(videoPath))return smokeFailure(__LINE__);
+        openDocument(gallery.items.back().id);a=currentAnimation();if(!a||!a->video||a->drawingCount()!=2||a->audio.clipCount()!=1||a->audio.volume!=50||a->duration()!=32)return smokeFailure(__LINE__);
+        videoScrub(31);if(videoTick!=31)return smokeFailure(__LINE__);
+        videoScrub(0);if(!exportAnimationPng(tmp.filePath("video.png"),true))return smokeFailure(__LINE__);
+        const auto ffmpeg=paint::ffmpegPath();
+        if(!ffmpeg.isEmpty()){
+            QStringList missing;auto mixed=paint::mixAudio(a->audio,a->duration(),&missing);
+            if(!missing.isEmpty()||mixed.size()!=a->duration()*paint::bytesPerTick||qFromLittleEndian<qint16>(reinterpret_cast<const uchar*>(mixed.constData())+3*paint::bytesPerTick)!=125)return smokeFailure(__LINE__);
+            if(!exportAnimationVideo(tmp.filePath("video.mp4"),ffmpeg)||!exportAnimationVideo(tmp.filePath("video.mov"),ffmpeg))return smokeFailure(__LINE__);
+            QByteArray exported;if(!paint::decodeAudio(tmp.filePath("video.mp4"),exported)||exported.isEmpty())return smokeFailure(__LINE__);
+        }
         const int drawing=gallery.add(L"Ilustração normal",false,96,64);openDocument(drawing);QApplication::processEvents();
         if(animationBar->isVisible()||!canvas->animationGhosts.isEmpty()||!canvas->animationPlaybackImage.isNull())return smokeFailure(__LINE__);
         return true;
