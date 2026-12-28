@@ -11,7 +11,7 @@ namespace paint {
 struct Item { int id, parent; bool folder; std::wstring name; int width=0,height=0; };
 struct Gallery {
     std::vector<Item> items;
-    std::set<int> selected;
+    std::set<int> selected, trash;
     int current=0, next=1;
     Item& get(int id) {
         for(auto& item:items) if(item.id==id) return item;
@@ -30,9 +30,28 @@ struct Gallery {
     bool back() {
         selected.clear(); if(!current) return false; current=get(current).parent; return true;
     }
+    bool trashed(int id) {
+        for(int p=id;p;p=get(p).parent)if(trash.count(p))return true;
+        return false;
+    }
+    bool remove(int id) {if(!id||trashed(id))return false;trash.insert(id);selected.erase(id);return true;}
+    bool recover(int id) {return trash.erase(id)>0;}
+    bool reorder(int id,int delta) {
+        auto from=std::find_if(items.begin(),items.end(),[&](const Item& a){return a.id==id;});
+        if(from==items.end()||!delta||trashed(id))return false;
+        auto to=from;
+        do {if(delta<0){if(to==items.begin())return false;--to;}else{++to;if(to==items.end())return false;}}
+        while(to->parent!=from->parent||trashed(to->id));
+        std::iter_swap(from,to);return true;
+    }
+    int duplicate(int id) {
+        Item original=get(id);if(original.folder||trashed(id))return 0;
+        original.id=next++;original.name=original.name.substr(0,90)+L" cópia";items.push_back(original);return original.id;
+    }
     bool canMove(int dest) {
-        if(dest && !get(dest).folder) return false;
+        if(dest && (!get(dest).folder||trashed(dest))) return false;
         for(int id:selected) {
+            if(trashed(id))return false;
             for(int p=dest;p;p=get(p).parent) if(p==id) return false;
         }
         return !selected.empty();
@@ -43,7 +62,8 @@ struct Gallery {
         selected.clear(); return true;
     }
 };
-struct Layer { int id; std::wstring name; bool visible=true,clip=false,alpha=false,locked=false; int opacity=100,blend=0; };
+enum LayerKind { RasterLayer, FolderLayer, VectorLayer, AdjustmentLayer, ModelLayer, TextLayer };
+struct Layer { int id; std::wstring name; bool visible=true,clip=false,alpha=false,locked=false; int opacity=100,blend=0,kind=RasterLayer; };
 struct Document {
     int width=1000,height=1000,next=1,active=0,solo=0,background=0;
     std::vector<Layer> layers;
@@ -57,9 +77,9 @@ struct Document {
         for(auto& l:layers) if(l.id==id) return l;
         throw std::out_of_range("layer");
     }
-    int add() {
+    int add(int kind=RasterLayer) {
         restore(); active=next++;
-        layers.push_back({active,L"Camada "+std::to_wstring(active)}); return active;
+        layers.push_back({active,L"Camada "+std::to_wstring(active)});layers.back().kind=kind;return active;
     }
     void erase() {
         restore(); if(layers.size()<=1) return;
