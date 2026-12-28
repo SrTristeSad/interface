@@ -913,6 +913,16 @@ class MainWindow : public QMainWindow {
             if(i==7){for(int x=-36;x<=36;x+=12)line(x,-27,x,27);for(int y=-27;y<=27;y+=9)line(-36,y,36,y);}
             if(i==8){for(int x=-48;x<=48;x+=12)line(0,-24,x,28);for(int y=-12;y<30;y+=8)line(-(y+26)*.9,y,(y+26)*.9,y);}
             if(i>0&&i!=5){p.setPen(Qt::NoPen);p.setBrush(QColor("#ff806c"));p.drawEllipse(QPointF(0,0),3,3);}
+        }else if(family=="transform"){
+            if(i==0){
+                line(-35,0,35,0);line(0,-29,0,29);
+                for(int sign:{-1,1}){line(sign*35,0,sign*24,-10);line(sign*35,0,sign*24,10);line(0,sign*29,-10,sign*18);line(0,sign*29,10,sign*18);}
+            }else if(i==1){
+                QPolygonF shape;shape<<QPointF(-21,-26)<<QPointF(21,-26)<<QPointF(35,26)<<QPointF(-35,26);p.drawPolygon(shape);
+                for(const auto& pt:shape)p.drawRect(QRectF(pt.x()-3,pt.y()-3,6,6));
+            }else{
+                rect(-34,-26,68,52);for(int x:{-17,0,17})line(x,-26,x,26);for(int y:{-13,0,13})line(-34,y,34,y);
+            }
         }else if(family=="shape"){
             switch(i){case 0:line(-33,24,33,-24);break;case 1:rect(-31,-22,62,44);break;case 2:p.drawRoundedRect(QRectF(-31,-22,62,44),10,10);break;case 3:ellipse(-24,-24,48,48);break;case 4:ellipse(-36,-21,72,42);break;
             case 5:{QPolygonF a;for(int j=0;j<5;++j){qreal t=-1.570796+j*6.283185/5;a<<QPointF(27*cos(t),27*sin(t));}p.drawPolygon(a);break;}
@@ -1017,13 +1027,42 @@ class MainWindow : public QMainWindow {
         auto* b=button("Escolher imagem local","images");l->addWidget(b);connectButton(b,[this]{auto path=QFileDialog::getOpenFileName(this,"Escolher imagem",{},"Imagens (*.png *.jpg *.jpeg *.webp *.bmp)");if(!path.isEmpty()){optionValues["materials.local"]=path;notice("Imagem selecionada; importação requer o motor.");}});
         auto* note=label("Biblioteca de materiais ainda não instalada.","muted");note->setWordWrap(true);l->addWidget(note);
     });}
-    void transformPanel(){configPanel("Transformar",380,[this](auto* f,auto*){
-        choice(f,"transform.mode","Modo",{"Mover e escalar","Perspectiva","Malha"});
-        choice(f,"transform.target","Alvo",{"Camada selecionada","Todas as camadas"});flag(f,"transform.scale","Escala",true);flag(f,"transform.rotate","Rotação",true);
-        number(f,"transform.x","X",-16384,16384,0," px");number(f,"transform.y","Y",-16384,16384,0," px");number(f,"transform.zoom","Escala",1,1000,100,"%");number(f,"transform.angle","Ângulo",-360,360,0,"°");
-        choice(f,"transform.interp","Interpolação",{"Vizinho próximo","Bilinear","Bicúbica"},2);flag(f,"transform.repeat","Repetir");flag(f,"transform.frame","Mostrar moldura",true);
-        number(f,"transform.meshx","Colunas da malha",2,20,4);number(f,"transform.meshy","Linhas da malha",2,20,4);
-    });}
+    void transformPanel(){
+        if(panelToggle("Transformar"))return;
+        auto* w=block("panel");auto* l=col(w,9,8);
+        auto* host=block("panel");auto* body=col(host,0,8);
+        auto rebuild=[=](int mode){
+            replaceVisualBody(host);
+            auto* child=block("panel");auto* c=col(child,0,8);body->addWidget(child);
+            if(mode==0){
+                auto* checks=new QGridLayout;checks->setContentsMargins(0,0,0,0);checks->setSpacing(7);c->addLayout(checks);
+                const QStringList names={"Escala","Rotação","Repetir","Mostrar moldura"};
+                const QStringList keys={"transform.scale","transform.rotate","transform.repeat","transform.frame"};
+                for(int i=0;i<names.size();++i){
+                    auto* b=new QCheckBox(names[i]);const auto key=keys[i];b->setChecked(optionValues.value(key,i!=2).toBool());
+                    checks->addWidget(b,i/2,i%2);connect(b,&QCheckBox::toggled,b,[this,key](bool v){optionValues[key]=v;});
+                }
+                c->addWidget(divider());visualSlider(c,"transform.zoom","Zoom",1,500,100,"%");
+            }else if(mode==1){
+                visualToggle(c,"transform.perspective","Perspectiva",true);
+                auto* hint=label("Ajuste pelos cantos da seleção.","muted");hint->setWordWrap(true);c->addWidget(hint);
+            }else{
+                visualSlider(c,"transform.meshx","Divisões X",2,20,4);
+                visualSlider(c,"transform.meshy","Divisões Y",2,20,4);
+                visualSlider(c,"transform.smooth","Suavidade",0,100,50,"%");
+            }
+        };
+        tiles(l,"transform.mode",{"Mover","Perspectiva","Malha"},"transform",3,0,rebuild);
+        l->addWidget(host);rebuild(std::clamp(optionValues.value("transform.mode",0).toInt(),0,2));
+        l->addWidget(divider());auto* actions=row();actions->addStretch();
+        auto* reset=tool("Restaurar ajustes","undo-2");auto* done=button("Concluir","check");done->setObjectName("visualDone");
+        actions->addWidget(reset);actions->addWidget(done);l->addLayout(actions);
+        connectButton(reset,[=]{
+            optionValues["transform.zoom"]=100;optionValues["transform.meshx"]=4;optionValues["transform.meshy"]=4;optionValues["transform.smooth"]=50;
+            rebuild(std::clamp(optionValues.value("transform.mode",0).toInt(),0,2));
+        });
+        connectButton(done,[this]{closePanel();});showPanel("Transformar",w,410);
+    }
     void fillPanel(bool wand){const QString k=wand?"wand.":"bucket.";configPanel(wand?"Varinha mágica":"Balde",365,[this,k,wand](auto* f,auto*){
         choice(f,k+"target","Referência",{"Camada atual","Todas as camadas","Camada de referência"});
         choice(f,k+"mode","Modo",wand?QStringList{"Substituir","Adicionar","Subtrair"}:QStringList{"Preencher","Apagar","Preencher região","Apagar região"});
