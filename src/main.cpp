@@ -11,6 +11,7 @@
 #include <QShortcut>
 #include <QElapsedTimer>
 #include <QResizeEvent>
+#include <QFontDatabase>
 
 namespace {
 const QColor ink("#172336"), accent("#ff806c"), paper("#f7f8fa");
@@ -753,7 +754,19 @@ public:
 };
 
 int main(int argc,char** argv){
-    QApplication app(argc,argv);app.setStyle("Fusion");app.setFont(QFont("Segoe UI",10));
+    QApplication app(argc,argv);app.setStyle("Fusion");
+    // Offscreen Windows runners do not always register system font families.
+    QString fontFamily="Segoe UI";
+#ifdef Q_OS_WIN
+    const QDir fontDir(qEnvironmentVariable("WINDIR","C:/Windows")+"/Fonts");
+    for(const QString& filename:QStringList{"segoeui.ttf","arial.ttf"}){
+        const int id=QFontDatabase::addApplicationFont(fontDir.filePath(filename));
+        const auto families=QFontDatabase::applicationFontFamilies(id);
+        if(!families.isEmpty()){fontFamily=families.front();break;}
+    }
+    QFontDatabase::addApplicationFont(fontDir.filePath("segoeuib.ttf"));
+#endif
+    app.setFont(QFont(fontFamily,10));
     app.setStyleSheet(R"QSS(
       QWidget { background:#1b283a; color:#e9eff8; }
       QMainWindow, QStackedWidget { background:#172336; }
