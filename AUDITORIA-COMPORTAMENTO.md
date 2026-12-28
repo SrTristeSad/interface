@@ -65,3 +65,9 @@ Referências de comportamento: [manual oficial](https://ibispaint.com/lecture/in
 - `--behavior-smoke`: histórico, descarte de refazer após uma nova edição, entrada/saída de máscara, traço/borracha de seleção, gestos Z/R e tamanho com Alt+Ctrl, histórico estrutural de animação.
 - `--interaction-smoke`, `--animation-smoke`, `--smoke`: suites anteriores; mantidas no workflow Windows.
 - Regressão manual recomendada no Windows 10 com mesa digitalizadora: foco e clique externo, gestos simultâneos, pressão prolongada, dialogs, escala 100/125/150%, pressão, animação.
+
+
+## Correção de abertura da animação
+O seletor do modal de criação mantinha uma referência a uma variável local já destruída ao alternar de Ilustração para Animação. A rotina agora guarda o ponteiro do widget por valor e libera o estado do modal no fechamento. Também agenda o salvamento depois da criação.
+
+O teste de animação percorre o botão Novo da galeria, alterna o tipo várias vezes, verifica os modelos, limites e FPS, cria a tela, retorna à galeria e reabre a obra por Informações da obra → Editar. O workflow captura tanto a criação de animação quanto o editor com a timeline. Este teste verifica o caminho de interação que não era exercitado pelo teste anterior, que construía a animação diretamente no modelo.

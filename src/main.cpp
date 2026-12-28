@@ -1784,12 +1784,12 @@ class MainWindow : public QMainWindow {
         connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);refresh();dialog.exec();
     }
     void artworkDetails(int id){
-        QDialog dialog(this);dialog.setWindowTitle("Informações da obra");dialog.resize(480,470);auto* l=col(&dialog,12,8);
+        QDialog dialog(this);dialog.setObjectName("artworkDetailsDialog");dialog.setWindowTitle("Informações da obra");dialog.resize(480,470);auto* l=col(&dialog,12,8);
         QVector<int> ids;for(const auto& a:gallery.items)if(!a.folder&&a.parent==gallery.current&&!gallery.trashed(a.id))ids.append(a.id);
         auto* image=new QLabel;image->setAlignment(Qt::AlignCenter);image->setMinimumHeight(240);l->addWidget(image,1);
         auto* name=label("");name->setAlignment(Qt::AlignCenter);l->addWidget(name);auto* info=label("");info->setAlignment(Qt::AlignCenter);l->addWidget(info);
         auto* navigation=row();l->addLayout(navigation);auto* prev=button("Anterior");auto* next=button("Próxima");navigation->addWidget(prev);navigation->addStretch();navigation->addWidget(next);
-        auto* actions=row();l->addLayout(actions);auto* edit=button("Editar","paintbrush",true);auto* exp=button("Exportar","download");auto* close=button("Fechar");actions->addWidget(edit);actions->addWidget(exp);actions->addWidget(close);
+        auto* actions=row();l->addLayout(actions);auto* edit=button("Editar","paintbrush",true);edit->setObjectName("artworkEdit");auto* exp=button("Exportar","download");auto* close=button("Fechar");actions->addWidget(edit);actions->addWidget(exp);actions->addWidget(close);
         auto refresh=[&]{const auto& a=gallery.get(id);name->setText(QString::fromStdWString(a.name));info->setText(dimensions(a.width,a.height)+(animations.contains(id)?QString(" · Animação · %1 quadros · %2 FPS").arg(int(animations[id].timeline.frames.size())).arg(animations[id].timeline.fps):" · "+QString::number(documentsByArt.contains(id)?int(documentsByArt.value(id).layers.size()):1)+" camada(s)"));image->setPixmap(thumbnail(a).pixmap(288,288));auto i=ids.indexOf(id);prev->setEnabled(i>0);next->setEnabled(i>=0&&i+1<ids.size());};
         connect(prev,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)-1,id);refresh();});connect(next,&QPushButton::clicked,&dialog,[&]{id=ids.value(ids.indexOf(id)+1,id);refresh();});
         connect(edit,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);});connect(exp,&QPushButton::clicked,&dialog,[&]{dialog.accept();openDocument(id);if(animations.contains(id))exportAnimation();else exportImagePanel();});connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
@@ -1875,7 +1875,8 @@ class MainWindow : public QMainWindow {
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* shade=new QWidget(galleryPage);shade->setObjectName("galleryModalShade");
         shade->setAttribute(Qt::WA_StyledBackground);shade->setGeometry(galleryPage->rect());shade->show();shade->raise();
-        connect(dialog,&QDialog::finished,shade,&QWidget::deleteLater);
+        // Release the modal state immediately, even before Qt processes deferred deletion.
+        connect(dialog,&QDialog::finished,this,[this,dialog,shade](int){if(creationDialog==dialog)creationDialog.clear();shade->hide();shade->deleteLater();});
         auto* root=col(dialog,16,12);
         auto* header=row();header->addWidget(label("Nova tela","heading"));header->addStretch();
         auto* close=new QToolButton;close->setText("×");close->setToolTip("Fechar");close->setAccessibleName("Fechar");close->setFixedSize(28,28);header->addWidget(close);
@@ -1896,7 +1897,9 @@ class MainWindow : public QMainWindow {
         auto* projectType=new QComboBox;projectType->setObjectName("newCanvasType");projectType->addItems({"Ilustração","Animação"});right->addWidget(projectType);
         auto* fpsLine=block("panel");auto* fpsLayout=row(fpsLine,0,6);fpsLayout->addWidget(label("Quadros por segundo"));auto* fps=new QSpinBox;fps->setObjectName("newAnimationFps");fps->setAccessibleName("Quadros por segundo");fps->setRange(1,60);fps->setValue(12);fpsLayout->addWidget(fps);fpsLine->hide();right->addWidget(fpsLine);
         right->addWidget(label("Modelos de tela"));auto* list=new QListWidget;list->setObjectName("newCanvasPresets");list->setMinimumHeight(222);
-        auto addPreset=[&](QString name,int width,int height){auto* item=new QListWidgetItem(name+"  ·  "+dimensions(width,height),list);item->setData(Qt::UserRole,QSize(width,height));};
+        // This callback is reused after newCanvas() returns. Copy the widget pointer;
+        // capturing the local list variable by reference causes a dangling reference.
+        auto addPreset=[list](QString name,int width,int height){auto* item=new QListWidgetItem(name+"  ·  "+dimensions(width,height),list);item->setData(Qt::UserRole,QSize(width,height));};
         auto refreshPresets=[=](int type){list->clear();fpsLine->setVisible(type==1);for(auto* spin:{wi,he})spin->setMaximum(type==1?4096:16384);
             if(type==0){for(const auto& p:paint::presets)addPreset(QString::fromWCharArray(p.name),p.w,p.h);addPreset("Full HD",1920,1080);addPreset("Vertical 9:16",1080,1920);}
             else{addPreset("Quadrado LD",512,512);addPreset("Retrato LD 3:4",480,640);addPreset("Paisagem LD 4:3",640,480);addPreset("HD 16:9",1280,720);addPreset("Full HD",1920,1080);addPreset("Vertical 9:16",1080,1920);list->setCurrentRow(0);}
@@ -1907,7 +1910,7 @@ class MainWindow : public QMainWindow {
         create->setObjectName("newCanvasCreate");buttons->addWidget(cancel);buttons->addWidget(create);root->addLayout(buttons);
         connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(create,&QPushButton::clicked,dialog,[=]{const bool animation=projectType->currentIndex()==1;if(animation&&qint64(wi->value())*he->value()>16000000){QMessageBox::warning(dialog,"Animação","A resolução de animação está limitada a 16 milhões de pixels.");return;}
-            const int id=gallery.add(animation?L"Animação sem título":L"Sem título",false,wi->value(),he->value());if(animation)createAnimation(id,fps->value());dialog->accept();openDocument(id);});
+            const int id=gallery.add(animation?L"Animação sem título":L"Sem título",false,wi->value(),he->value());if(animation)createAnimation(id,fps->value());dialog->accept();openDocument(id);galleryAutosave.start();});
         dialog->resize(600,358);dialog->move(mapToGlobal(rect().center())-dialog->rect().center());dialog->open();
     }
     void openDocument(int id){
@@ -5444,6 +5447,9 @@ public:
         if(!grab().save(QDir(path).filePath("Galeria.png")))return false;
         newCanvas();QApplication::processEvents();
         if(!creationDialog||!creationDialog->grab().save(QDir(path).filePath("Nova-Tela.png")))return false;
+        auto* creationType=creationDialog->findChild<QComboBox*>("newCanvasType");if(!creationType)return false;
+        creationType->setCurrentIndex(1);QApplication::processEvents();
+        if(!creationDialog->grab().save(QDir(path).filePath("Nova-Animacao.png")))return false;
         creationDialog->reject();QApplication::processEvents();
         gallery.enter(pasta);refreshGallery();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Galeria-Pasta.png")))return false;
@@ -5506,7 +5512,12 @@ public:
         if(!grab().save(QDir(path).filePath("Editor-Recortar.png")))return false;
         closePanel();canvasOperationPanel(5);QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Modo-Cor.png")))return false;
-        const int animation=gallery.add(L"Estudo de movimento",false,1080,720);createAnimation(animation,12);openDocument(animation);
+        openGallery();newCanvas();QApplication::processEvents();
+        if(!creationDialog)return false;
+        auto* animationType=creationDialog->findChild<QComboBox*>("newCanvasType");auto* animationWidth=creationDialog->findChild<QSpinBox*>("newCanvasWidth");auto* animationHeight=creationDialog->findChild<QSpinBox*>("newCanvasHeight");auto* animationCreate=creationDialog->findChild<QPushButton*>("newCanvasCreate");
+        if(!animationType||!animationWidth||!animationHeight||!animationCreate)return false;
+        animationType->setCurrentIndex(1);animationWidth->setValue(1080);animationHeight->setValue(720);animationCreate->click();QApplication::processEvents();
+        if(!currentAnimation()||!animationBar->isVisible()||document.width!=1080||document.height!=720)return false;
         for(int i=0;i<5;++i){
             canvas->sourceImage=QImage(1080,720,QImage::Format_ARGB32_Premultiplied);canvas->sourceImage.fill(Qt::transparent);
             QPainter p(&canvas->sourceImage);p.setRenderHint(QPainter::Antialiasing);p.setBrush(QColor("#506780"));p.setPen(Qt::NoPen);p.drawEllipse(QPointF(230+130*i,320+((i%2)?-35:35)),70,70);p.end();
@@ -5518,8 +5529,47 @@ public:
     bool smokeFailure(int line){QFile log("smoke-failure.txt");if(log.open(QIODevice::WriteOnly|QIODevice::Text))log.write(QByteArray("Falha na verificacao de src/main.cpp: ")+QByteArray::number(line)+"\n");qCritical()<<"Smoke failure at line"<<line;return false;}
     bool animationSmoke(){
         colorTestMode=true;resize(1280,820);openGallery();QApplication::processEvents();
-        const int id=gallery.add(L"Teste de animação",false,96,64);createAnimation(id,12);openDocument(id);QApplication::processEvents();
-        if(!animationBar->isVisible()||animationStrip->count()!=1||!currentAnimation())return smokeFailure(__LINE__);
+        // Regression: exercise the asynchronous creation dialog via the actual gallery
+        // button. Changing type after newCanvas() returned used to crash before the timeline.
+        auto* newButton=galleryPage->findChild<QPushButton*>("galleryNew");if(!newButton)return smokeFailure(__LINE__);
+        newButton->click();QApplication::processEvents();
+        if(!creationDialog||!creationDialog->isVisible())return smokeFailure(__LINE__);
+        auto* type=creationDialog->findChild<QComboBox*>("newCanvasType");
+        auto* presets=creationDialog->findChild<QListWidget*>("newCanvasPresets");
+        auto* width=creationDialog->findChild<QSpinBox*>("newCanvasWidth");
+        auto* height=creationDialog->findChild<QSpinBox*>("newCanvasHeight");
+        auto* fps=creationDialog->findChild<QSpinBox*>("newAnimationFps");
+        auto* create=creationDialog->findChild<QPushButton*>("newCanvasCreate");
+        if(!type||!presets||!width||!height||!fps||!create||fps->isVisible())return smokeFailure(__LINE__);
+        type->setCurrentIndex(1);QApplication::processEvents();
+        if(!fps->isVisible()||presets->count()!=6||width->value()!=512||height->value()!=512||width->maximum()!=4096)return smokeFailure(__LINE__);
+        presets->setCurrentRow(2);if(width->value()!=640||height->value()!=480)return smokeFailure(__LINE__);
+        type->setCurrentIndex(0);QApplication::processEvents();
+        if(fps->isVisible()||width->maximum()!=16384||presets->count()<=6)return smokeFailure(__LINE__);
+        type->setCurrentIndex(1);QApplication::processEvents();width->setValue(96);height->setValue(64);fps->setValue(12);
+        create->click();QApplication::processEvents();
+        if(creationDialog||pages->currentWidget()!=editor||document.width!=96||document.height!=64||!currentAnimation())return smokeFailure(__LINE__);
+        const int id=currentArtwork;
+        if(!animationBar->isVisible()||animationStrip->count()!=1||currentAnimation()->timeline.fps!=12)return smokeFailure(__LINE__);
+        // Reopen the saved animation through the gallery details dialog (actual mouse click).
+        openGallery();QApplication::processEvents();QListWidgetItem* animationItem=nullptr;
+        for(int row=0;row<artworks->count();++row)if(artworks->item(row)->data(Qt::UserRole).toInt()==id){animationItem=artworks->item(row);break;}
+        if(!animationItem)return smokeFailure(__LINE__);
+        artworks->scrollToItem(animationItem);QApplication::processEvents();
+        const auto clickPoint=artworks->visualItemRect(animationItem).center();auto* viewport=artworks->viewport();
+        if(!viewport->rect().contains(clickPoint))return smokeFailure(__LINE__);
+        bool detailOpened=false;QTimer editTimer;editTimer.setSingleShot(true);
+        connect(&editTimer,&QTimer::timeout,this,[&]{
+            auto* detail=findChild<QDialog*>("artworkDetailsDialog");
+            if(detail){
+                if(auto* edit=detail->findChild<QPushButton*>("artworkEdit")){detailOpened=true;edit->click();return;}
+                detail->reject();
+            }else if(auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget()))modal->reject();
+        });
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(clickPoint),QPointF(viewport->mapToGlobal(clickPoint)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(viewport,&press);
+        editTimer.start(0);QMouseEvent release(QEvent::MouseButtonRelease,QPointF(clickPoint),QPointF(viewport->mapToGlobal(clickPoint)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(viewport,&release);editTimer.stop();
+        QApplication::processEvents();
+        if(!detailOpened||currentArtwork!=id||pages->currentWidget()!=editor||!animationBar->isVisible()||animationStrip->count()!=1)return smokeFailure(__LINE__);
         canvas->sourceImage=QImage(96,64,QImage::Format_ARGB32_Premultiplied);canvas->sourceImage.fill(Qt::transparent);
         {QPainter p(&canvas->sourceImage);p.fillRect(0,0,20,20,Qt::red);}
         document.get(document.active).name=L"Primeiro quadro";addAnimationFrame(true);
