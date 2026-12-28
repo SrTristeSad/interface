@@ -437,16 +437,18 @@ class MainWindow : public QMainWindow {
         connect(artworks,&QListWidget::itemSelectionChanged,this,[this]{if(!selecting)return;gallery.selected.clear();for(auto* i:artworks->selectedItems())gallery.selected.insert(i->data(Qt::UserRole).toInt());});
         connect(artworks,&QListWidget::itemClicked,this,[this](QListWidgetItem* i){if(selecting)return;int id=i->data(Qt::UserRole).toInt();if(gallery.get(id).folder){gallery.enter(id);refreshGallery();}else openDocument(id);});
     }
-    void showPanel(QString name,QWidget* content,int width=350,Qt::DockWidgetArea area=Qt::RightDockWidgetArea){
+    void showPanel(QString name,QWidget* content,int width=350,Qt::DockWidgetArea area=Qt::RightDockWidgetArea,std::function<void()> restore={}){
         if(layerWindow)layerWindow->hide();activePanel=name;
         if(pages->currentWidget()==editor){
             dock->hide();
             if(optionWindow){optionWindow->hide();optionWindow->deleteLater();}
             optionWindow=new LayerWindow(canvas);optionWindow->setObjectName("optionWindow");optionWindow->setMinimumSize(270,220);
             auto* root=col(optionWindow,8,6);
-            auto* header=block("layerHeader");header->setFixedHeight(25);header->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto* header=block("layerHeader");header->setFixedHeight(25);header->setAttribute(Qt::WA_TransparentForMouseEvents,!restore);
             auto* hr=row(header,4,0);hr->addWidget(label(name,"layerTitle"));hr->addStretch();
-            auto* handle=block("layerHandle");handle->setFixedSize(42,3);hr->addWidget(handle);hr->addStretch();root->addWidget(header);
+            auto* handle=block("layerHandle");handle->setFixedSize(42,3);hr->addWidget(handle);hr->addStretch();
+            if(restore){auto* reset=tool("Restaurar configurações","undo-2");reset->setFixedSize(26,24);reset->setMinimumSize(26,24);reset->setObjectName("visualStep");hr->addWidget(reset);connectButton(reset,restore);}
+            root->addWidget(header);
             auto* scroll=new QScrollArea;scroll->setObjectName("optionScroll");scroll->setWidgetResizable(true);
             scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(content);root->addWidget(scroll,1);
             const int w=std::min(canvas->width()-28,std::max(width,content->minimumSizeHint().width()+20));
@@ -1063,7 +1065,26 @@ class MainWindow : public QMainWindow {
         });
         connectButton(done,[this]{closePanel();});showPanel("Transformar",w,410);
     }
-    void fillPanel(bool wand){const QString k=wand?"wand.":"bucket.";configPanel(wand?"Varinha mágica":"Balde",365,[this,k,wand](auto* f,auto*){
+    void wandPanel(){
+        if(panelToggle("Varinha mágica"))return;
+        auto* w=block("panel");auto* l=col(w,9,9);l->addWidget(divider());
+        auto* strength=visualSlider(l,"wand.tolerance","Força",0,100,15,"%");
+        auto* expansion=visualSlider(l,"wand.expand","Expansão",-20,100,0," px");
+        l->addWidget(divider());
+        auto addCheck=[&](QString key,QString name,bool initial){
+            auto* check=new QCheckBox(name);check->setChecked(optionValues.value(key,initial).toBool());l->addWidget(check);
+            connect(check,&QCheckBox::toggled,check,[this,key](bool value){optionValues[key]=value;});return check;
+        };
+        auto* unpainted=addCheck("wand.unpainted","Reconhecer áreas não pintadas",false);
+        auto* gap=addCheck("wand.gapRecognition","Reconhecer lacunas",false);
+        auto* continuous=addCheck("wand.continuous","Seleção contínua",true);
+        showPanel("Varinha mágica",w,440,Qt::RightDockWidgetArea,[=]{
+            strength->setValue(15);expansion->setValue(0);unpainted->setChecked(false);gap->setChecked(false);continuous->setChecked(true);
+        });
+    }
+    void fillPanel(bool wand){
+        if(wand){wandPanel();return;}
+        const QString k="bucket.";configPanel(wand?"Varinha mágica":"Balde",365,[this,k,wand](auto* f,auto*){
         choice(f,k+"target","Referência",{"Camada atual","Todas as camadas","Camada de referência"});
         choice(f,k+"mode","Modo",wand?QStringList{"Substituir","Adicionar","Subtrair"}:QStringList{"Preencher","Apagar","Preencher região","Apagar região"});
         number(f,k+"tolerance","Tolerância",0,100,15,"%");number(f,k+"expand","Expansão",-20,100,0," px");number(f,k+"gap","Fechar lacunas",0,100,0," px");
