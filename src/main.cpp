@@ -395,7 +395,7 @@ class MainWindow : public QMainWindow {
         auto* header=block("chrome");auto* h=row(header,7);
         auto* back=tool("Voltar","chevron-left");h->addWidget(back);
         galleryTitle=label("A minha galeria","heading");h->addWidget(galleryTitle);h->addStretch();
-        auto* add=button("Novo","plus",true);h->addWidget(add);l->addWidget(header);
+        auto* add=button("Criar","plus",true);h->addWidget(add);l->addWidget(header);
         galleryBody=new QStackedWidget;artworks=new QListWidget;artworks->setObjectName("artworks");
         artworks->setViewMode(QListView::IconMode);artworks->setResizeMode(QListView::Adjust);
         artworks->setMovement(QListView::Static);artworks->setWrapping(true);artworks->setWordWrap(false);
