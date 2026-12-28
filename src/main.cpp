@@ -16,6 +16,9 @@
 #include <QPointer>
 #include <QTextBoundaryFinder>
 #include <QDropEvent>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QMimeData>
 #include <QClipboard>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -64,6 +67,68 @@ const ToolDef tools[]={
 const char* railLabels[]={"Mover","Varinha","Laço","Filtro","Pincel","Borracha","Borrar",
     "Desfoque","Caneta especial","Balde","Vetor","Texto","Quadros","Conta-gotas","Tela"};
 static_assert(sizeof(railLabels)/sizeof(railLabels[0])==sizeof(tools)/sizeof(tools[0]),"Tool labels must match the rail");
+
+// Custom color controls share the editor's own palette and floating panel style.
+QPixmap colorTile(QColor color,QSize size){
+    QPixmap pm(size);pm.fill(Qt::transparent);QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+    QRectF bounds=QRectF(pm.rect()).adjusted(1,1,-1,-1);QPainterPath clip;clip.addRoundedRect(bounds,4,4);p.save();p.setClipPath(clip);
+    if(color.isValid()){
+        for(int y=0;y<size.height();y+=6)for(int x=0;x<size.width();x+=6)p.fillRect(x,y,6,6,(x/6+y/6)%2?QColor("#aeb9c6"):QColor("#f5f7fa"));
+        p.fillRect(bounds,color);
+    }else{p.fillRect(bounds,QColor("#223146"));p.setPen(QPen(QColor("#8597ab"),1.3));p.drawLine(bounds.center()-QPointF(4,0),bounds.center()+QPointF(4,0));p.drawLine(bounds.center()-QPointF(0,4),bounds.center()+QPointF(0,4));}
+    p.restore();p.setPen(QPen(QColor("#96a7bb"),1));p.setBrush(Qt::NoBrush);p.drawRoundedRect(bounds,4,4);return pm;
+}
+class ColorChip final:public QToolButton {
+    QPoint pressPosition;bool dragging=false;
+public:
+    QColor color;std::function<void()> dragStarted;std::function<void(QColor)> dropped;
+    ColorChip(){setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::StrongFocus);setAcceptDrops(true);}
+    void setColor(QColor c){color=c;setIcon(QIcon(colorTile(c,iconSize())));setToolTip(c.isValid()?c.name(QColor::HexArgb).toUpper():"Salvar cor atual");}
+protected:
+    void mousePressEvent(QMouseEvent* e) override{dragging=false;pressPosition=e->position().toPoint();QToolButton::mousePressEvent(e);}
+    void mouseMoveEvent(QMouseEvent* e) override{
+        if(!dragging&&color.isValid()&&(e->buttons()&Qt::LeftButton)&&(e->position().toPoint()-pressPosition).manhattanLength()>=QApplication::startDragDistance()){
+            dragging=true;setDown(false);auto* drag=new QDrag(this);auto* mime=new QMimeData;mime->setColorData(color);drag->setMimeData(mime);drag->setPixmap(colorTile(color,{34,34}));if(dragStarted)dragStarted();drag->exec(Qt::CopyAction);drag->deleteLater();return;
+        }QToolButton::mouseMoveEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override{if(dragging){dragging=false;setDown(false);e->accept();return;}QToolButton::mouseReleaseEvent(e);}
+    void dragEnterEvent(QDragEnterEvent* e) override{if(dropped&&e->mimeData()->hasColor())e->acceptProposedAction();}
+    void dropEvent(QDropEvent* e) override{if(dropped&&e->mimeData()->hasColor()){const QColor c=e->mimeData()->colorData().value<QColor>();if(c.isValid()){dropped(c);e->acceptProposedAction();}}}
+};
+class ColorSurface final:public QWidget {
+    int hue=0,saturation=0,brightness=0,region=0;
+    QRectF square() const {const qreal d=std::max(1.0,std::min(height()-30.0,width()*.48-15));return QRectF(width()-d-8,(height()-d)/2,d,d);}
+    QRectF circle() const {const qreal d=std::max(1.0,std::min(height()-14.0,width()*.49-10));return QRectF(7,(height()-d)/2,d,d);}
+    void movePicker(QPointF point){
+        if(region==1){auto delta=point-circle().center();hue=(qRound(qRadiansToDegrees(std::atan2(-delta.y(),delta.x())))+360)%360;}
+        else if(region==2){const auto r=square();saturation=qRound(100*std::clamp((point.x()-r.left())/r.width(),0.0,1.0));brightness=qRound(100*(1-std::clamp((point.y()-r.top())/r.height(),0.0,1.0)));}
+        else return;
+        update();if(changed)changed(hue,saturation,brightness);
+    }
+public:
+    std::function<void(int,int,int)> changed;std::function<void()> finished;
+    ColorSurface(){setMinimumSize(290,155);setFixedHeight(183);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);setCursor(Qt::CrossCursor);setAccessibleName("Roda de matiz e campo de saturação e brilho");}
+    void setHsb(int h,int s,int b){hue=std::clamp(h,0,359);saturation=std::clamp(s,0,100);brightness=std::clamp(b,0,100);update();}
+protected:
+    void paintEvent(QPaintEvent*) override{
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);auto c=circle();auto r=square();
+        QConicalGradient ring(c.center(),0);for(int i=0;i<=6;++i)ring.setColorAt(i/6.0,QColor::fromHsv((i*60)%360,255,255));
+        QPainterPath path;path.setFillRule(Qt::OddEvenFill);path.addEllipse(c);const qreal thickness=c.width()*.18;path.addEllipse(c.adjusted(thickness,thickness,-thickness,-thickness));p.fillPath(path,ring);
+        p.setPen(Qt::NoPen);p.setBrush(QColor::fromHsv(hue,255,255));p.drawEllipse(c.adjusted(thickness+6,thickness+6,-thickness-6,-thickness-6));
+        QLinearGradient sat(r.topLeft(),r.topRight());sat.setColorAt(0,Qt::white);sat.setColorAt(1,QColor::fromHsv(hue,255,255));p.fillRect(r,sat);QLinearGradient val(r.topLeft(),r.bottomLeft());val.setColorAt(0,QColor(0,0,0,0));val.setColorAt(1,Qt::black);p.fillRect(r,val);
+        p.setPen(QPen(QColor("#9fb0c5"),1));p.setBrush(Qt::NoBrush);p.drawRect(r);
+        auto marker=[&](QPointF point){p.setBrush(Qt::NoBrush);p.setPen(QPen(Qt::black,3.5));p.drawEllipse(point,5,5);p.setPen(QPen(Qt::white,1.8));p.drawEllipse(point,5,5);};
+        const qreal a=qDegreesToRadians(qreal(hue)),radius=(c.width()-thickness)/2;marker(c.center()+QPointF(std::cos(a)*radius,-std::sin(a)*radius));
+        marker(QPointF(r.left()+r.width()*saturation/100.0,r.top()+r.height()*(1-brightness/100.0)));
+    }
+    void mousePressEvent(QMouseEvent* e) override{
+        if(e->button()!=Qt::LeftButton)return;
+        if(circle().contains(e->position()))region=1;else if(square().adjusted(-5,-5,5,5).contains(e->position()))region=2;
+        if(region){movePicker(e->position());e->accept();}
+    }
+    void mouseMoveEvent(QMouseEvent* e) override{if(region&&(e->buttons()&Qt::LeftButton)){movePicker(e->position());e->accept();}}
+    void mouseReleaseEvent(QMouseEvent* e) override{if(region&&e->button()==Qt::LeftButton){movePicker(e->position());region=0;if(finished)finished();e->accept();}}
+};
 
 class RailButton final : public QToolButton {
     QString caption;
@@ -1112,7 +1177,7 @@ class MainWindow : public QMainWindow {
     bool prefOn(const QString& key) const{return pref(key).toBool();}
     QPushButton* eyedropperLayerTarget=nullptr;int eyedropperTargetId=0;
     QColor currentColor=Qt::black,previousColor=Qt::black;
-    QVector<QColor> swatches={Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};
+    QVector<QColor> swatches=defaultSwatches(),colorHistory;int colorComponentMode=0;bool colorTestMode=false;
     QVector<int> customBrushes,customErasers,customSmudges,customBlurs;
     bool customBrushActive=false,customEraserActive=false,customSmudgeActive=false,customBlurActive=false;
     int eraserIndex=0,smudgeIndex=0,blurIndex=0;
@@ -1581,7 +1646,7 @@ class MainWindow : public QMainWindow {
         auto* right=row(nullptr,0,5);right->addWidget(makeStep("Diminuir opacidade","minus",[this]{opacityBox->stepDown();}));right->addWidget(opacityBox);right->addWidget(os);right->addWidget(makeStep("Aumentar opacidade","plus",[this]{opacityBox->stepUp();}));cl->addLayout(right);cl->addStretch();
         connect(sizeBox,&QDoubleSpinBox::valueChanged,this,[=](double v){brushSize=qRound(v*10);canvas->cursorSize=v;canvas->update();QSignalBlocker sb(ss);ss->setValue(std::min(brushSize,10000));updateSpecialGuide();});
         connect(ss,&QSlider::valueChanged,this,[=](int v){sizeBox->setValue(v/10.0);});
-        connect(opacityBox,&QSpinBox::valueChanged,this,[=](int v){opacity=v;os->setValue(v);});
+        connect(opacityBox,&QSpinBox::valueChanged,this,[=](int v){opacity=v;os->setValue(v);updateSwatch();});
         connect(os,&QSlider::valueChanged,opacityBox,&QSpinBox::setValue);
         bottomDock=block("bottomDock");bottomDock->setParent(canvas);bottomDock->setAttribute(Qt::WA_StyledBackground,true);bottomDock->setFixedHeight(58);auto* b=row(bottomDock,0,0);
         auto addDock=[&](QString name,QString glyph,std::function<void()> fn){
@@ -1608,7 +1673,7 @@ class MainWindow : public QMainWindow {
         shortcut("[",[this]{sizeBox->stepDown();});shortcut("]",[this]{sizeBox->stepUp();});
     }
     bool panelToggle(const QString& name){if(activePanel==name&&(dock->isVisible()||(layerWindow&&layerWindow->isVisible())||(optionWindow&&optionWindow->isVisible()))){closePanel();return true;}return false;}
-    void updateSwatch(){if(colorDock){QPixmap p(28,28);p.fill(Qt::transparent);QPainter q(&p);q.setRenderHint(QPainter::Antialiasing);q.setBrush(currentColor);q.setPen(QPen(Qt::white,1.5));q.drawRoundedRect(QRectF(2,2,24,24),5,5);colorDock->setIcon(QIcon(p));colorDock->setIconSize({28,28});}}
+    void updateSwatch(){if(colorDock){colorDock->setIcon(QIcon(colorTile(selectedColor(),{28,28})));colorDock->setIconSize({28,28});}}
     void toolsPanel(){
         if(panelToggle("Ferramentas"))return;auto* w=block("panel");auto* l=col(w,12);auto* g=new QGridLayout;g->setSpacing(6);
         for(int i=0;i<15;++i){auto* b=new QToolButton;b->setIcon(icon(tools[i].glyph));b->setIconSize({25,25});b->setText(QString::fromUtf8(tools[i].name));b->setToolTip(b->text());b->setToolButtonStyle(!prefOn("labels")?Qt::ToolButtonIconOnly:columns==1?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);b->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);b->setMinimumHeight(34);b->setCheckable(true);b->setChecked(i==activeTool);g->addWidget(b,i/columns,i%columns);connectButton(b,[this,i]{closePanel();activateTool(i);});}
@@ -1791,22 +1856,102 @@ class MainWindow : public QMainWindow {
         connectButton(collapse,[=]{advanced->setVisible(advanced->isHidden());collapse->setToolTip(advanced->isHidden()?"Mostrar ajustes":"Ocultar ajustes");});
         (*populate)();(*rebuild)(0);previewStroke();showPanel(panelName,w,880,Qt::LeftDockWidgetArea);
     }
+    static QVector<QColor> defaultSwatches(){return {Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};}
+    QColor selectedColor() const {QColor c=currentColor.toRgb();if(opacityBox)c.setAlphaF(opacityBox->value()/100.0);return c;}
+    static QStringList colorStrings(const QVector<QColor>& colors){QStringList result;for(const auto& c:colors)if(c.isValid())result<<c.name(QColor::HexArgb);return result;}
+    static QVector<QColor> readColors(const QStringList& values){QVector<QColor> result;for(const auto& value:values){QColor c(value);if(c.isValid())result.append(c);if(result.size()>=100)break;}return result;}
+    void loadColorLibrary(){
+        QSettings settings("SrTristeSad","PaintInterface");swatches=readColors(settings.value("colors/palette",colorStrings(defaultSwatches())).toStringList());colorHistory=readColors(settings.value("colors/history").toStringList());colorComponentMode=std::clamp(settings.value("colors/componentMode",0).toInt(),0,1);
+    }
+    void saveColorLibrary(){
+        if(colorTestMode)return;QSettings settings("SrTristeSad","PaintInterface");settings.setValue("colors/palette",colorStrings(swatches));settings.setValue("colors/history",colorStrings(colorHistory));settings.setValue("colors/componentMode",colorComponentMode);
+    }
+    void rememberColor(QColor c){
+        if(!c.isValid())return;c=c.toRgb();colorHistory.removeAll(c);colorHistory.prepend(c);while(colorHistory.size()>100)colorHistory.removeLast();saveColorLibrary();
+    }
+    void chooseColor(QColor c,bool remember=true){
+        if(!c.isValid())return;
+        const int alpha=qRound(c.alphaF()*100);c.setAlpha(255);currentColor=c;
+        if(opacityBox)opacityBox->setValue(alpha);updateSwatch();updateEyedropperSwatch();
+        if(remember)rememberColor(selectedColor());
+    }
     void colorPanel(){
         if(panelToggle("Cor"))return;
-        auto* w=block("panel");auto* l=col(w,14,10);
-        auto* picker=new QColorDialog(currentColor,w);picker->setWindowFlags(Qt::Widget);picker->setOptions(QColorDialog::DontUseNativeDialog|QColorDialog::NoButtons|QColorDialog::ShowAlphaChannel);l->addWidget(picker);
-        auto* hex=new QLineEdit(currentColor.name(QColor::HexArgb));auto* apply=button("Aplicar HEX","check");auto* hr=row();hr->addWidget(label("HEX"));hr->addWidget(hex,1);hr->addWidget(apply);l->addLayout(hr);
-        auto* history=row();auto* prev=button("Cor anterior");auto* swap=button("Trocar");history->addWidget(prev,1);history->addWidget(swap);l->addLayout(history);
-        l->addWidget(label("Paleta","section"));auto* grid=new QGridLayout;
-        auto change=[=](QColor c){if(!c.isValid())return;currentColor=c;QSignalBlocker guard(picker);picker->setCurrentColor(c);hex->setText(c.name(QColor::HexArgb));updateSwatch();};
-        auto prevStyle=[=]{prev->setStyleSheet(QString("background:%1;color:%2;").arg(previousColor.name(),previousColor.lightness()>140?"#172336":"white"));};
-        for(int i=0;i<swatches.size();++i){auto* sw=new QPushButton;sw->setFixedSize(36,32);sw->setToolTip(swatches[i].name());sw->setStyleSheet("background:"+swatches[i].name()+";border:1px solid #94a3b8;border-radius:4px;");grid->addWidget(sw,i/6,i%6);
-            connectButton(sw,[=]{previousColor=currentColor;change(swatches[i]);prevStyle();});}
-        l->addLayout(grid);l->addStretch();
-        connect(picker,&QColorDialog::currentColorChanged,w,[=](QColor c){currentColor=c;hex->setText(c.name(QColor::HexArgb));updateSwatch();});
-        connectButton(apply,[=]{QColor c(hex->text());if(!c.isValid()){notice("HEX inválido.");return;}previousColor=currentColor;change(c);prevStyle();});
-        connectButton(swap,[=]{QColor c=previousColor;previousColor=currentColor;change(c);prevStyle();});connectButton(prev,[=]{change(previousColor);});prevStyle();
-        showPanel("Cor",w,440,Qt::LeftDockWidgetArea);
+        previousColor=selectedColor();
+        auto* w=block("panel");w->setObjectName("colorPanel");w->setStyleSheet("#colorPanel, #colorStack, #colorSurface {background:transparent;} #colorPanel QPushButton:checked {background:#506780;border:1px solid #a2bbd4;color:white;}");auto* l=col(w,8,8);
+        auto* previewRow=row(nullptr,0,6);
+        auto makePreview=[&](QString caption){auto* group=block("panel");auto* layout=col(group,0,2);layout->addWidget(label(caption,"muted"));auto* chip=new ColorChip;chip->setFixedSize(108,36);chip->setIconSize({102,30});chip->setAccessibleName(caption);layout->addWidget(chip);previewRow->addWidget(group);return chip;};
+        auto* current=makePreview("Cor atual");current->setObjectName("colorCurrent");auto* previous=makePreview("Cor anterior");previous->setObjectName("colorPrevious");
+        auto* swap=button("Trocar");swap->setObjectName("colorSwap");previewRow->addWidget(swap,0,Qt::AlignBottom);previewRow->addStretch();l->addLayout(previewRow);
+        auto* tabs=row(nullptr,0,5);auto* tabGroup=new QButtonGroup(w);tabGroup->setExclusive(true);tabGroup->setObjectName("colorPages");
+        for(int i=0;i<2;++i){auto* b=button(i?"Paleta":"Seletor");b->setCheckable(true);b->setChecked(i==0);tabGroup->addButton(b,i);tabs->addWidget(b,1);}l->addLayout(tabs);
+        auto* stack=new QStackedWidget;stack->setObjectName("colorStack");l->addWidget(stack,1);
+        auto* picker=block("panel");auto* pickerLayout=col(picker,0,7);stack->addWidget(picker);
+        auto* surface=new ColorSurface;surface->setObjectName("colorSurface");pickerLayout->addWidget(surface);
+        auto* hexRow=row(nullptr,0,6);hexRow->addWidget(label("HEX"));auto* hex=new QLineEdit;hex->setObjectName("colorHex");hex->setMaxLength(9);hex->setToolTip("#RRGGBB ou #AARRGGBB (alfa opcional)");hexRow->addWidget(hex,1);
+        auto* apply=button("Aplicar");apply->setObjectName("colorHexApply");hexRow->addWidget(apply);auto* copy=tool("Copiar HEX","copy");copy->setObjectName("colorHexCopy");hexRow->addWidget(copy);pickerLayout->addLayout(hexRow);
+        auto* valuesRow=row(nullptr,0,5);valuesRow->addWidget(label("Componentes","section"),1);auto* modes=new QButtonGroup(w);modes->setExclusive(true);modes->setObjectName("colorModes");
+        for(int i=0;i<2;++i){auto* b=button(i?"RGB":"HSB");b->setCheckable(true);b->setChecked(i==colorComponentMode);modes->addButton(b,i);valuesRow->addWidget(b);}pickerLayout->addLayout(valuesRow);
+        QVector<QLabel*> captions;QVector<QSlider*> sliders;QVector<QSpinBox*> inputs;
+        for(int i=0;i<4;++i){auto* line=row(nullptr,0,7);auto* caption=label("");caption->setFixedWidth(18);captions<<caption;line->addWidget(caption);
+            auto* slider=new QSlider(Qt::Horizontal);slider->setObjectName("colorChannelSlider"+QString::number(i));slider->setMinimumHeight(22);sliders<<slider;line->addWidget(slider,1);
+            auto* value=new QSpinBox;value->setObjectName("colorChannel"+QString::number(i));value->setButtonSymbols(QAbstractSpinBox::NoButtons);value->setKeyboardTracking(false);value->setFixedWidth(67);inputs<<value;line->addWidget(value);pickerLayout->addLayout(line);}
+        pickerLayout->addStretch();
+        auto* palette=block("panel");auto* paletteLayout=col(palette,0,6);stack->addWidget(palette);
+        auto* paletteTitle=row(nullptr,0,6);paletteTitle->addWidget(label("Paleta de cores","section"),1);auto* add=button("+ Salvar");add->setObjectName("colorPaletteAdd");paletteTitle->addWidget(add);paletteLayout->addLayout(paletteTitle);
+        auto* paletteGrid=new QGridLayout;paletteGrid->setSpacing(4);paletteLayout->addLayout(paletteGrid);
+        auto* historyTitle=row(nullptr,0,6);historyTitle->addWidget(label("Histórico","section"),1);auto* clear=button("Limpar");clear->setObjectName("colorHistoryClear");historyTitle->addWidget(clear);paletteLayout->addLayout(historyTitle);
+        auto* historyScroll=new QScrollArea;historyScroll->setObjectName("colorHistoryScroll");historyScroll->setWidgetResizable(true);historyScroll->setFrameShape(QFrame::NoFrame);historyScroll->setMinimumHeight(112);historyScroll->setMaximumHeight(145);auto* historyBody=block("panel");auto* historyGrid=new QGridLayout(historyBody);historyGrid->setContentsMargins(0,0,0,0);historyGrid->setSpacing(4);historyScroll->setWidget(historyBody);paletteLayout->addWidget(historyScroll);
+        auto* hint=label("Clique em um espaço vazio ou arraste uma cor para salvá-la. Clique com o botão direito para excluir.","muted");hint->setWordWrap(true);paletteLayout->addWidget(hint);paletteLayout->addStretch();
+        // Reuse slots to keep drag sources alive while palette/history refreshes.
+        QVector<ColorChip*> paletteChips,historyChips;
+        auto makeChip=[&](QGridLayout* grid,int i,QString prefix){auto* chip=new ColorChip;chip->setFixedSize(32,32);chip->setIconSize({28,28});chip->setObjectName(prefix+QString::number(i));grid->addWidget(chip,i/8,i%8);return chip;};
+        for(int i=0;i<100;++i){paletteChips<<makeChip(paletteGrid,i,"colorPaletteSlot");historyChips<<makeChip(historyGrid,i,"colorHistorySlot");}
+        auto refreshLibrary=[=]{const int visible=std::min(100,std::max(32,((int(swatches.size())+8)/8)*8));for(int i=0;i<100;++i){auto* b=paletteChips[i];b->setVisible(i<visible);if(i<visible)b->setColor(i<swatches.size()?swatches[i]:QColor());auto* h=historyChips[i];h->setVisible(i<colorHistory.size());if(i<colorHistory.size())h->setColor(colorHistory[i]);}add->setEnabled(swatches.size()<100);clear->setEnabled(!colorHistory.isEmpty());};
+        auto updating=std::make_shared<bool>(false);auto retainedHue=std::make_shared<int>(std::max(0,currentColor.hsvHue()));
+        auto gradient=[](QString stops){return "QSlider::groove:horizontal {height:8px;border-radius:4px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"+stops+");} QSlider::handle:horizontal {width:13px;margin:-5px 0;background:#f7f8fa;border:1px solid #50647c;border-radius:7px;}";};
+        auto stops=[](QColor first,QColor last){return "stop:0 "+first.name()+",stop:1 "+last.name();};
+        auto sync=[=]{
+            *updating=true;const QColor c=currentColor;int h=c.hsvHue();if(h>=0)*retainedHue=h;else h=*retainedHue;const int s=qRound(c.hsvSaturationF()*100),b=qRound(c.valueF()*100);surface->setHsb(h,s,b);
+            current->setColor(selectedColor());previous->setColor(previousColor);hex->setText(c.name(QColor::HexRgb).toUpper());
+            const QStringList names=colorComponentMode?QStringList{"R","G","B","A"}:QStringList{"H","S","B","A"};
+            const int values[]={colorComponentMode?c.red():h,colorComponentMode?c.green():s,colorComponentMode?c.blue():b,opacityBox->value()};
+            for(int i=0;i<4;++i){
+                const int max=i==3?100:colorComponentMode?255:i==0?359:100;captions[i]->setText(names[i]);inputs[i]->setRange(0,max);sliders[i]->setRange(0,max);inputs[i]->setSuffix(i==3||(!colorComponentMode&&i>0)?"%":(!colorComponentMode&&i==0?"°":""));inputs[i]->setValue(values[i]);sliders[i]->setValue(values[i]);
+                QString colors;
+                if(i==3)colors=stops(QColor("#b9c3cf"),c);
+                else if(colorComponentMode){QColor lo=c,hi=c;if(i==0){lo.setRed(0);hi.setRed(255);}else if(i==1){lo.setGreen(0);hi.setGreen(255);}else{lo.setBlue(0);hi.setBlue(255);}colors=stops(lo,hi);}
+                else if(i==0)colors="stop:0 #ff0000,stop:0.167 #ffff00,stop:0.333 #00ff00,stop:0.5 #00ffff,stop:0.667 #0000ff,stop:0.833 #ff00ff,stop:1 #ff0000";
+                else if(i==1)colors=stops(QColor::fromHsv(h,0,c.value()),QColor::fromHsv(h,255,c.value()));
+                else colors=stops(Qt::black,QColor::fromHsv(h,c.hsvSaturation(),255));
+                sliders[i]->setStyleSheet(gradient(colors));
+            }*updating=false;
+        };
+        auto commit=[=]{rememberColor(selectedColor());refreshLibrary();};
+        auto pick=[=](QColor c,bool save){if(!c.isValid())return;*updating=true;chooseColor(c,false);*updating=false;sync();if(save)commit();};
+        auto channel=[=](int i,int value){
+            if(*updating)return;QColor c=currentColor;int alpha=opacityBox->value();
+            if(i==3)alpha=value;
+            else if(colorComponentMode){if(i==0)c.setRed(value);else if(i==1)c.setGreen(value);else c.setBlue(value);}
+            else{int h=inputs[0]->value(),s=inputs[1]->value(),b=inputs[2]->value();if(i==0)h=value;else if(i==1)s=value;else b=value;*retainedHue=h;c=QColor::fromHsv(h,qRound(s*255/100.0),qRound(b*255/100.0));}
+            c.setAlphaF(alpha/100.0);pick(c,false);
+        };
+        for(int i=0;i<4;++i){connect(sliders[i],&QSlider::valueChanged,w,[=](int v){channel(i,v);if(!*updating&&!sliders[i]->isSliderDown())commit();});connect(sliders[i],&QSlider::sliderReleased,w,commit);connect(inputs[i],&QSpinBox::valueChanged,w,[=](int v){if(*updating)return;channel(i,v);commit();});}
+        surface->changed=[=](int h,int s,int b){*retainedHue=h;QColor c=QColor::fromHsv(h,qRound(s*255/100.0),qRound(b*255/100.0));c.setAlphaF(opacityBox->value()/100.0);pick(c,false);};surface->finished=commit;
+        auto applyHex=[=]{QString code=hex->text().trimmed();if(!code.startsWith('#'))code.prepend('#');QColor c(code);if((code.size()!=7&&code.size()!=9)||!c.isValid()){notice("HEX inválido. Use RRGGBB ou AARRGGBB.");hex->setFocus();return;}if(code.size()==7)c.setAlphaF(opacityBox->value()/100.0);pick(c,true);};
+        connectButton(apply,applyHex);connect(hex,&QLineEdit::returnPressed,w,applyHex);connectButton(copy,[=]{QApplication::clipboard()->setText(currentColor.name(QColor::HexRgb).toUpper());});
+        connectButton(previous,[=]{pick(previousColor,true);});connectButton(swap,[=]{const auto old=selectedColor();const auto target=previousColor;previousColor=old;pick(target,true);});
+        connect(tabGroup,&QButtonGroup::idClicked,w,[=](int i){stack->setCurrentIndex(i);if(i==1)refreshLibrary();});
+        connect(modes,&QButtonGroup::idClicked,w,[=](int i){colorComponentMode=i;saveColorLibrary();sync();});
+        current->dragStarted=[=]{tabGroup->button(1)->setChecked(true);stack->setCurrentIndex(1);refreshLibrary();};
+        auto store=[=](int i,QColor c){if(!c.isValid()||i<0||i>=100)return;if(i<swatches.size())swatches[i]=c;else if(swatches.size()<100)swatches.append(c);saveColorLibrary();refreshLibrary();};
+        connectButton(add,[=]{store(swatches.size(),selectedColor());});
+        for(int i=0;i<100;++i){auto* chip=paletteChips[i];chip->dropped=[=](QColor c){store(i,c);};connectButton(chip,[=]{if(i<swatches.size())pick(swatches[i],true);else store(i,selectedColor());});
+            chip->setContextMenuPolicy(Qt::CustomContextMenu);connect(chip,&QWidget::customContextMenuRequested,w,[=](QPoint point){if(i>=swatches.size())return;QMenu menu;auto* replace=menu.addAction("Substituir pela cor atual");auto* remove=menu.addAction("Excluir da paleta");auto* action=menu.exec(chip->mapToGlobal(point));if(action==replace)store(i,selectedColor());else if(action==remove){swatches.removeAt(i);saveColorLibrary();refreshLibrary();}});
+            connectButton(historyChips[i],[=]{if(i<colorHistory.size())pick(colorHistory[i],true);});}
+        connectButton(clear,[=]{if(QMessageBox::question(this,"Histórico","Limpar o histórico de cores?")==QMessageBox::Yes){colorHistory.clear();saveColorLibrary();refreshLibrary();}});
+        connect(opacityBox,&QSpinBox::valueChanged,w,[=](int){if(!*updating&&activePanel=="Cor"&&w->isVisible())sync();});
+        sync();refreshLibrary();showPanel("Cor",w,386,Qt::LeftDockWidgetArea);
     }
     void updateLayers(){canvas->update();if(layerWindow&&layerWindow->isVisible()&&refreshLayerPanel)refreshLayerPanel();}
     void layersPanel(bool force=false){
@@ -2006,7 +2151,7 @@ class MainWindow : public QMainWindow {
         connectButton(referencePrev,[this]{if(referenceIndex>0){--referenceIndex;refreshReference();referenceCanvas->reset();}});
         connectButton(referenceNext,[this]{if(referenceIndex+1<referenceImages.size()){++referenceIndex;refreshReference();referenceCanvas->reset();}});
         connectButton(referenceMenu,[this]{QMenu menu;menu.addAction("Adicionar referência",this,[this]{importReference();});auto* remove=menu.addAction("Remover referência",this,[this]{if(!referenceImages.isEmpty()){referenceImages.removeAt(referenceIndex);referenceIndex=std::max(0,std::min(referenceIndex,int(referenceImages.size())-1));refreshReference();referenceCanvas->reset();}});remove->setEnabled(!referenceImages.isEmpty());menu.addAction("Restaurar posição",this,[this]{referenceCanvas->reset();});menuAt(referenceMenu,menu);});
-        referenceCanvas->colorSampled=[this](QColor color,int,QPointF,bool){if(color.isValid()&&color.alpha()>0){previousColor=currentColor;currentColor=color;updateSwatch();updateEyedropperSwatch();}};
+        referenceCanvas->colorSampled=[this](QColor color,int,QPointF,bool){if(color.isValid()&&color.alpha()>0){previousColor=selectedColor();chooseColor(color);}};
         connect(referenceDock,&QDockWidget::visibilityChanged,this,[this](bool visible){if(!visible&&pages&&pages->currentWidget()==editor&&!barsHidden&&!filterMode){referenceWanted=false;if(activePanel=="Visualização"&&optionWindow)if(auto* b=optionWindow->findChild<QCheckBox*>("viewReference")){QSignalBlocker guard(b);b->setChecked(false);}}});
     }
     void viewPanel(){
@@ -2104,7 +2249,7 @@ class MainWindow : public QMainWindow {
         s.setValue("invertWheel",canvas->invert);s.setValue("undoMessage",undoMessage);s.setValue("quickEyedropper",quickEyedropper);s.setValue("contentsLayerSelection",contentsLayerSelection);
         s.setValue("preferences",preferences);s.setValue("retainedToolSettings",retainedToolSettings());s.sync();
     }
-    void closeEvent(QCloseEvent* event) override {savePrefs();QMainWindow::closeEvent(event);}
+    void closeEvent(QCloseEvent* event) override {saveColorLibrary();savePrefs();QMainWindow::closeEvent(event);}
     void applyWindowColor(){
         const int mode=pref("windowColor").toInt();
         const QString bg=mode==1?"rgba(38,38,41,209)":mode==2?"rgba(8,10,13,209)":QString();
@@ -2214,7 +2359,7 @@ class MainWindow : public QMainWindow {
         auto resetAction=[&](QString caption,std::function<void()> action){buttonRow(restore,caption,[this,caption,action]{if(QMessageBox::question(this,"Confirmar",caption+"?")!=QMessageBox::Yes)return;action();savePrefs();notice("Configurações restauradas.");});};
         resetAction("Restaurar pincéis básicos",[this]{for(const auto& name:QStringList{"brush","eraser","smudge","blur"})clearOptionPrefix(name+".basic.");updateBrushPreview();});
         resetAction("Remover pincéis personalizados",[this]{for(const auto& name:QStringList{"brush","eraser","smudge","blur"})clearOptionPrefix(name+".custom.");customBrushes.clear();customErasers.clear();customSmudges.clear();customBlurs.clear();customBrushActive=customEraserActive=customSmudgeActive=customBlurActive=false;updateBrushPreview();});
-        resetAction("Restaurar paleta de cores",[this]{swatches={Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};});
+        resetAction("Restaurar paleta de cores",[this]{swatches=defaultSwatches();saveColorLibrary();});
         resetAction("Restaurar parâmetros de filtros",[this]{clearOptionPrefix("filter.");});
         resetAction("Remover imagens de referência",[this]{referenceImages.clear();referenceIndex=0;refreshReference();});
         resetAction("Restaurar preferências",[this]{preferences.clear();toolPosition=0;columns=3;showTips=undoMessage=quickEyedropper=contentsLayerSelection=true;canvas->invert=false;referenceWanted=false;setReferenceVisible(false);applyPreferences();closePanel();settingsPanel();});
@@ -2624,7 +2769,7 @@ class MainWindow : public QMainWindow {
         const bool brush=optionValues.value("shape.brushLine",false).toBool();
         const bool fill=type!=ShapeLine&&optionValues.value("shape.fillEnabled",false).toBool();
         const bool sameColor=optionValues.value("shape.fillCurrent",true).toBool();
-        const QColor fillColor=sameColor?currentColor:optionValues.value("shape.fillColor",QColor(Qt::black)).value<QColor>();
+        const QColor fillColor=sameColor?selectedColor():optionValues.value("shape.fillColor",QColor(Qt::black)).value<QColor>();
         const QPointF c=bounds.center();
         switch(type){
         case ShapeLine:path.moveTo(bounds.bottomLeft());path.lineTo(bounds.topRight());break;
@@ -2660,7 +2805,7 @@ class MainWindow : public QMainWindow {
             p.fillPath(fillPath,fillColor);
         }
         p.setRenderHint(QPainter::Antialiasing,true);
-        QColor stroke=currentColor;stroke.setAlphaF(stroke.alphaF()*(opacityBox?opacityBox->value():100)/100.0);
+        QColor stroke=selectedColor();
         const double width=std::clamp((sizeBox?sizeBox->value():3.0)*.22,1.0,12.0);
         // The brush path is a schematic outline, not a texture/raster brush rendering.
         p.setPen(QPen(stroke,width,Qt::SolidLine,brush?Qt::RoundCap:Qt::SquareCap,brush?Qt::RoundJoin:Qt::MiterJoin));p.setBrush(Qt::NoBrush);p.drawPath(path);
@@ -3441,7 +3586,7 @@ class MainWindow : public QMainWindow {
         (*rebuild)(group->checkedId()==1?EraserPage:SelectPage);showPanel("Vetor",w,470);
     }
     void addTextDraft(QPointF point){
-        TextDraft draft;draft.id=nextTextId++;draft.center=point;draft.color=currentColor;
+        TextDraft draft;draft.id=nextTextId++;draft.center=point;draft.color=selectedColor();rememberColor(draft.color);
         draft.family=QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
         canvas->textDrafts.append(draft);canvas->selectedText=canvas->textDrafts.size()-1;canvas->update();
         closePanel();textPanel();
@@ -3737,12 +3882,12 @@ class MainWindow : public QMainWindow {
         if(auto* swatch=optionWindow->findChild<QLabel*>("eyedropperSample")){
             QPixmap pm(44,36);pm.fill(Qt::transparent);QPainter p(&pm);
             for(int y=0;y<36;y+=6)for(int x=0;x<44;x+=6)p.fillRect(x,y,6,6,(x/6+y/6)%2?QColor("#bfc8d1"):Qt::white);
-            p.fillRect(pm.rect(),currentColor);swatch->setPixmap(pm);
+            p.fillRect(pm.rect(),selectedColor());swatch->setPixmap(pm);
         }
         if(auto* value=optionWindow->findChild<QLabel*>("eyedropperHex"))value->setText(currentColor.name(QColor::HexRgb).toUpper());
     }
     void applyEyedropperSample(QColor color,int layer,QPointF local,bool layerOnly){
-        if(!layerOnly&&color.isValid()&&color.alpha()>0){previousColor=currentColor;currentColor=color;updateSwatch();updateEyedropperSwatch();}
+        if(!layerOnly&&color.isValid()&&color.alpha()>0){previousColor=selectedColor();chooseColor(color);}
         if(!contentsLayerSelection||layer<=0||!eyedropperLayerTarget)return;
         for(const auto& entry:document.layers)if(entry.id==layer){
             eyedropperTargetId=layer;eyedropperLayerTarget->setText(QString::fromStdWString(entry.name));eyedropperLayerTarget->setToolTip("Selecionar camada com conteúdo");eyedropperLayerTarget->adjustSize();
@@ -3876,9 +4021,10 @@ public:
         buildHome();buildGallery();buildEditor();buildReferenceWindow();canvas->mirrorView=referenceCanvas;refreshReference();pages->addWidget(home);pages->addWidget(galleryPage);pages->addWidget(editor);pages->setCurrentWidget(home);
         QSettings prefs("SrTristeSad","PaintInterface");toolPosition=std::clamp(prefs.value("toolPosition",0).toInt(),0,2);columns=std::clamp(prefs.value("popupColumns",3).toInt(),1,3);showTips=prefs.value("tips",true).toBool();canvas->invert=prefs.value("invertWheel",false).toBool();undoMessage=prefs.value("undoMessage",true).toBool();quickEyedropper=prefs.value("quickEyedropper",true).toBool();contentsLayerSelection=prefs.value("contentsLayerSelection",true).toBool();
         preferences=prefs.value("preferences").toMap();referenceWanted=prefOn("reference");const auto saved=prefs.value("retainedToolSettings").toMap();for(auto it=saved.cbegin();it!=saved.cend();++it)if(retainsToolSetting(it.key()))optionValues[it.key()]=it.value();
-        applyPreferences();updateShapeQuick(std::clamp(optionValues.value("shape.type",0).toInt(),0,int(shapeNames().size())-1));refreshGallery();qApp->installEventFilter(this);
+        loadColorLibrary();applyPreferences();updateShapeQuick(std::clamp(optionValues.value("shape.type",0).toInt(),0,int(shapeNames().size())-1));refreshGallery();qApp->installEventFilter(this);
     }
     bool capture(const QString& path){
+        colorTestMode=true;
         resize(1280,820);toolPosition=0;updateRail();
         QDir().mkpath(path);
         showPage(home);QApplication::processEvents();
@@ -3926,6 +4072,10 @@ public:
         closePanel();placeMaterial("original.cloth.color.0");QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Posicionar-Material.png")))return false;
         closePanel();materialTab=previousMaterialTab;materialCategoryId=previousMaterialCategory;materialQuery=previousMaterialQuery;
+        closePanel();selectTool(4);colorPanel();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Cores.png")))return false;
+        if(auto* pages=optionWindow->findChild<QButtonGroup*>("colorPages"))pages->button(1)->click();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Paleta.png")))return false;
         closePanel();selectTool(4);stabilizerPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Estabilizador.png")))return false;
         closePanel();const int previousShape=optionValues.value("shape.type",ShapeOff).toInt();
@@ -3945,6 +4095,7 @@ public:
     }
     // Smoke checks for CI: exercise the real screen construction and panel layout.
     bool smoke(){
+        colorTestMode=true;swatches=defaultSwatches();colorHistory.clear();colorComponentMode=0;
         const auto savedPreferences=preferences;
         preferences["labels"]=false;preferences["eyedropperMs"]=700;preferences["workspace"]="#b8c4d2";preferences["brushCursor"]=1;
         applyPreferences();
@@ -3995,6 +4146,28 @@ public:
         if(contentsLayerSelection){if(!eyedropperLayerTarget->isVisible())return false;eyedropperLayerTarget->click();if(document.active!=imageLayer)return false;}
         selectTool(4);if(canvas->eyedropperActive||activePanel=="Conta-gotas"||!canvas->brushQuickEyedropper)return false;
         currentColor=Qt::black;updateSwatch();
+        const auto initialPalette=swatches;const auto initialHistory=colorHistory;const int initialColorMode=colorComponentMode,initialOpacity=opacityBox->value();
+        colorPanel();QApplication::processEvents();
+        auto* colorHex=optionWindow->findChild<QLineEdit*>("colorHex");
+        auto* hexApply=optionWindow->findChild<QPushButton*>("colorHexApply");
+        auto* colorModes=optionWindow->findChild<QButtonGroup*>("colorModes");
+        auto* colorPages=optionWindow->findChild<QButtonGroup*>("colorPages");
+        if(!colorHex||!hexApply||!colorModes||!colorPages)return false;
+        colorHex->setText("#804080C0");hexApply->click();
+        if(currentColor.toRgb()!=QColor("#4080C0")||opacityBox->value()!=50||colorHistory.isEmpty())return false;
+        colorModes->button(1)->click();
+        auto* redChannel=optionWindow->findChild<QSpinBox*>("colorChannel0");
+        auto* alphaChannel=optionWindow->findChild<QSpinBox*>("colorChannel3");
+        if(!redChannel||!alphaChannel||redChannel->value()!=64)return false;
+        redChannel->setValue(32);alphaChannel->setValue(70);
+        if(currentColor.red()!=32||opacityBox->value()!=70)return false;
+        opacityBox->setValue(35);if(alphaChannel->value()!=35)return false;
+        colorPages->button(1)->click();
+        auto* addColor=optionWindow->findChild<QPushButton*>("colorPaletteAdd");if(!addColor)return false;
+        const auto count=swatches.size();addColor->click();if(swatches.size()!=count+1||swatches.last()!=selectedColor())return false;
+        for(int i=0;i<105;++i)rememberColor(QColor(i,10,20));
+        if(colorHistory.size()!=100||colorHistory.first()!=QColor(104,10,20))return false;
+        closePanel();swatches=initialPalette;colorHistory=initialHistory;colorComponentMode=initialColorMode;opacityBox->setValue(initialOpacity);currentColor=Qt::black;updateSwatch();
         stabilizerPanel();QApplication::processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         const QString stabProfile=strokeProfileKey(4);
         auto* constant=optionWindow->findChild<QSpinBox*>("stroke.constant");
