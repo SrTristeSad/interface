@@ -257,10 +257,65 @@ protected:
         QListWidget::dropEvent(e);if(e->isAccepted()&&reordered)reordered();
     }
 };
+// Quadros editáveis de demonstração, independentes do motor de desenho.
+struct FrameDraft {
+    QPolygonF vertices;
+    QColor border=Qt::black,fill=Qt::white;
+    int thickness=4,fillOpacity=0;
+};
+QPolygonF clipFrame(const QPolygonF& polygon,QPointF origin,QPointF normal,qreal gap){
+    QPolygonF result;
+    for(int i=0;i<polygon.size();++i){
+        const QPointF a=polygon[i],b=polygon[(i+1)%polygon.size()];
+        const qreal da=QPointF::dotProduct(a-origin,normal)-gap,db=QPointF::dotProduct(b-origin,normal)-gap;
+        if(da>=0)result.append(a);
+        if((da>=0)!=(db>=0))result.append(a+(b-a)*(da/(da-db)));
+    }
+    return result;
+}
+qreal frameArea(const QPolygonF& polygon){
+    qreal sum=0;for(int i=0;i<polygon.size();++i){const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];sum+=a.x()*b.y()-a.y()*b.x();}return std::abs(sum)/2;
+}
 class Canvas : public QWidget {
 public:
     paint::Document* doc=nullptr;
     QImage sourceImage; // Session-only imported image, not a painting engine.
+    QVector<FrameDraft> frameDrafts;QSet<int> frameSelected;
+    bool frameEditing=false,frameDragging=false;int frameMode=0,frameGapX=20,frameGapY=40,frameHandle=-1,frameVertex=-1;
+    QPointF frameStart,frameEnd;std::function<void()> frameSelectionChanged,frameAddRequested;
+    void splitPreviewFrames(QPointF a,QPointF b){
+        const QPointF d=b-a;const qreal length=QLineF(a,b).length();if(length<1)return;
+        const QPointF normal(-d.y()/length,d.x()/length);
+        const qreal gap=(std::abs(d.y())>=std::abs(d.x())?frameGapX:frameGapY)/2.0;
+        QVector<FrameDraft> result;
+        for(const auto& frame:frameDrafts){
+            QVector<QPointF> hits;const auto& poly=frame.vertices;
+            for(int i=0;i<poly.size();++i){
+                QPointF hit;
+                if(QLineF(a,b).intersects(QLineF(poly[i],poly[(i+1)%poly.size()]),&hit)==QLineF::BoundedIntersection){
+                    bool unique=true;for(auto h:hits)if(QLineF(h,hit).length()<.01)unique=false;if(unique)hits.append(hit);
+                }
+            }
+            if(hits.size()>=2){
+                auto left=clipFrame(poly,a,normal,gap),right=clipFrame(poly,a,-normal,gap);
+                if(left.size()>=3&&right.size()>=3&&frameArea(left)>1&&frameArea(right)>1){
+                    auto f=frame;f.vertices=left;result.append(f);f.vertices=right;result.append(f);continue;
+                }
+            }
+            result.append(frame);
+        }
+        frameDrafts=result;frameSelected.clear();update();
+    }
+    void selectPreviewFrames(QPointF a,QPointF b){
+        frameSelected.clear();
+        if(QLineF(a,b).length()<5/viewScale()){
+            for(int i=int(frameDrafts.size())-1;i>=0;--i)if(frameDrafts[i].vertices.containsPoint(b,Qt::OddEvenFill)){frameSelected.insert(i);break;}
+        }else{
+            QPainterPath area;area.addRect(QRectF(a,b).normalized());
+            for(int i=0;i<frameDrafts.size();++i){QPainterPath shape;shape.addPolygon(frameDrafts[i].vertices);shape.closeSubpath();if(shape.intersects(area))frameSelected.insert(i);}
+        }
+        update();if(frameSelectionChanged)frameSelectionChanged();
+    }
     QVector<TextDraft> textDrafts;int selectedText=-1,textDragMode=0;
     bool textEditing=false;QPointF textDragStart,textInitialCenter;double textInitialScale=1,textInitialRotation=0;
     std::function<void(int)> textSelected;std::function<void(QPointF)> textEmptyClicked;
@@ -299,6 +354,11 @@ public:
             p.fillRect(r,brush);
         }
         if(!sourceImage.isNull())p.drawImage(r,sourceImage);
+        for(const auto& frame:frameDrafts){
+            QColor fill=frame.fill;fill.setAlpha(frame.fillOpacity*255/100);
+            p.setBrush(fill);p.setPen(frame.thickness?QPen(frame.border,frame.thickness,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin):QPen(Qt::NoPen));
+            p.drawPolygon(frame.vertices);
+        }
         for(int i=0;i<textDrafts.size();++i){
             const auto& text=textDrafts[i];if(text.content.isEmpty())continue;
             const auto g=textDraftGeometry(text);p.save();p.translate(text.center);p.rotate(text.rotation);p.scale(text.scale,text.scale);
@@ -318,6 +378,20 @@ public:
         if(manga){QPen pen(accent);pen.setCosmetic(true);p.setPen(pen);p.setBrush(Qt::NoBrush);
             p.drawRect(r.adjusted(r.width()*.03,r.height()*.03,-r.width()*.03,-r.height()*.03));
             p.drawRect(r.adjusted(r.width()*.1,r.height()*.1,-r.width()*.1,-r.height()*.1));}
+        if(frameEditing&&frameMode==2){
+            QPen guide(QColor("#537ca6"),1.5,Qt::DashLine);guide.setCosmetic(true);
+            const qreal d=5/scale;
+            for(int i:frameSelected)if(i>=0&&i<frameDrafts.size()){
+                p.setPen(guide);p.setBrush(Qt::NoBrush);p.drawPolygon(frameDrafts[i].vertices);
+                p.setPen(QPen(Qt::white,1/scale));p.setBrush(QColor("#537ca6"));
+                for(auto point:frameDrafts[i].vertices)p.drawEllipse(point,d,d);
+            }
+        }
+        if(frameEditing&&frameDragging&&frameHandle<0){
+            QPen guide(QColor("#537ca6"),1.5,Qt::DashLine);guide.setCosmetic(true);p.setPen(guide);
+            if(frameMode==1)p.drawLine(frameStart,frameEnd);
+            else if(frameMode==2){p.setBrush(QColor(83,124,166,30));p.drawRect(QRectF(frameStart,frameEnd).normalized());}
+        }
         if(textEditing&&activeText()){
             const auto& text=*activeText();const auto g=textDraftGeometry(text);p.save();p.translate(text.center);p.rotate(text.rotation);p.scale(text.scale,text.scale);
             const qreal d=5/(scale*text.scale);
@@ -381,6 +455,19 @@ public:
                 setFocus();setCursor(textDragMode==2?Qt::SizeFDiagCursor:Qt::ClosedHandCursor);update();
             }else if(QRectF(-doc->width/2.0,-doc->height/2.0,doc->width,doc->height).contains(point)&&textEmptyClicked)textEmptyClicked(point);
             e->accept();
+        }else if(frameEditing&&doc&&e->button()==Qt::LeftButton&&frameMode==0){
+            if(frameAddRequested&&QRectF(-doc->width/2.0,-doc->height/2.0,doc->width,doc->height).contains(canvasPoint(e->position())))frameAddRequested();
+            e->accept();
+        }else if(frameEditing&&doc&&e->button()==Qt::LeftButton&&frameMode!=0){
+            frameStart=frameEnd=canvasPoint(e->position());frameDragging=true;frameHandle=frameVertex=-1;
+            if(frameMode==2)for(int i:frameSelected){
+                if(i<0||i>=frameDrafts.size())continue;
+                for(int j=0;j<frameDrafts[i].vertices.size();++j)if(QLineF(frameStart,frameDrafts[i].vertices[j]).length()<10/viewScale()){
+                    frameHandle=i;frameVertex=j;break;
+                }
+                if(frameHandle>=0)break;
+            }
+            update();e->accept();
         }else if(copyGuide&&doc&&e->button()==Qt::LeftButton){
             const QPointF center((copyOrigin.x()-.5)*doc->width,(copyOrigin.y()-.5)*doc->height);
             const double scale=std::max(.001,std::min((width()-40.0)/doc->width,(height()-40.0)/doc->height)*zoom);
@@ -397,16 +484,35 @@ public:
             else if(textDragMode==2){const double initial=std::max(1.0,QLineF(textInitialCenter,textDragStart).length());activeText()->scale=std::clamp(textInitialScale*QLineF(textInitialCenter,point).length()/initial,.05,50.0);}
             else if(textDragMode==3){const QPointF a=textDragStart-textInitialCenter,b=point-textInitialCenter;activeText()->rotation=textInitialRotation+(std::atan2(b.y(),b.x())-std::atan2(a.y(),a.x()))*180/3.141592653589793;}
             update();
+        }else if(frameEditing&&frameDragging&&doc){
+            frameEnd=canvasPoint(e->position());
+            if(frameHandle>=0&&frameHandle<frameDrafts.size()&&frameVertex>=0&&frameVertex<frameDrafts[frameHandle].vertices.size()){
+                const QPointF clamped(std::clamp(frameEnd.x(),-doc->width/2.0,doc->width/2.0),std::clamp(frameEnd.y(),-doc->height/2.0,doc->height/2.0));
+                auto polygon=frameDrafts[frameHandle].vertices;polygon[frameVertex]=clamped;
+                // Keep the preview polygon convex, so future cuts remain well-defined.
+                bool convex=true;int sign=0;
+                for(int j=0;j<polygon.size();++j){const auto u=polygon[(j+1)%polygon.size()]-polygon[j],v=polygon[(j+2)%polygon.size()]-polygon[(j+1)%polygon.size()];const qreal cross=u.x()*v.y()-u.y()*v.x();if(std::abs(cross)<.001)continue;const int next=cross>0?1:-1;if(sign&&sign!=next)convex=false;sign=next;}
+                if(convex&&frameArea(polygon)>1)frameDrafts[frameHandle].vertices=polygon;
+            }
+            update();
         }else if(copyDragging&&copyGuide)moveCopyOrigin(e->position());
     }
     void mouseDoubleClickEvent(QMouseEvent* e) override {if(textEditing&&activeText()&&e->button()==Qt::LeftButton){if(textSelected)textSelected(selectedText);e->accept();}else QWidget::mouseDoubleClickEvent(e);}
-    void mouseReleaseEvent(QMouseEvent*) override {drag=false;copyDragging=false;textDragMode=0;if(space)setCursor(Qt::OpenHandCursor);else unsetCursor();}
-    void focusOutEvent(QFocusEvent* e) override {space=false;drag=false;copyDragging=false;textDragMode=0;unsetCursor();QWidget::focusOutEvent(e);}
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if(frameEditing&&frameDragging&&e->button()==Qt::LeftButton){
+            frameEnd=canvasPoint(e->position());frameDragging=false;
+            if(frameHandle<0){if(frameMode==1)splitPreviewFrames(frameStart,frameEnd);else if(frameMode==2)selectPreviewFrames(frameStart,frameEnd);}
+            frameHandle=frameVertex=-1;update();
+        }
+        drag=false;copyDragging=false;textDragMode=0;if(space)setCursor(Qt::OpenHandCursor);else unsetCursor();
+    }
+    void focusOutEvent(QFocusEvent* e) override {space=false;drag=false;copyDragging=false;textDragMode=0;frameDragging=false;frameHandle=frameVertex=-1;unsetCursor();QWidget::focusOutEvent(e);}
 };
 
 class MainWindow : public QMainWindow {
     paint::Gallery gallery; paint::Document document;
     QMap<int,QImage> importedImages;
+    QMap<int,QVector<FrameDraft>> frameDraftsByArt;
     QMap<int,QVector<TextDraft>> textDraftsByArt;int nextTextId=1;
     QPointer<QDialog> creationDialog;
     QStackedWidget* pages=nullptr; QWidget *home=nullptr,*galleryPage=nullptr,*editor=nullptr;
@@ -459,7 +565,7 @@ class MainWindow : public QMainWindow {
         }
     }
     bool eventFilter(QObject* watched,QEvent* e) override {
-        if(activePanel!="Texto"&&optionWindow&&optionWindow->isVisible()&&watched==canvas&&
+        if(activePanel!="Texto"&&activePanel!="Divisor de quadros"&&optionWindow&&optionWindow->isVisible()&&watched==canvas&&
            (e->type()==QEvent::MouseButtonPress||e->type()==QEvent::TabletPress)&&
            !QApplication::activePopupWidget()&&!QApplication::activeModalWidget()){
             closePanel();e->accept();return true;
@@ -666,9 +772,9 @@ class MainWindow : public QMainWindow {
         dialog->resize(600,358);dialog->move(mapToGlobal(rect().center())-dialog->rect().center());dialog->open();
     }
     void openDocument(int id){
-        if(currentArtwork>0&&canvas)textDraftsByArt[currentArtwork]=canvas->textDrafts;
+        if(currentArtwork>0&&canvas){textDraftsByArt[currentArtwork]=canvas->textDrafts;frameDraftsByArt[currentArtwork]=canvas->frameDrafts;}
         auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
-        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->sourceImage=importedImages.value(id);canvas->copyOrigin={.5,.5};canvas->textDrafts=textDraftsByArt.value(id);canvas->selectedText=-1;canvas->reset();canvas->grid=false;canvas->manga=false;
+        showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->sourceImage=importedImages.value(id);canvas->copyOrigin={.5,.5};canvas->textDrafts=textDraftsByArt.value(id);canvas->selectedText=-1;canvas->frameDrafts=frameDraftsByArt.value(id);canvas->frameSelected.clear();optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();canvas->reset();canvas->grid=false;canvas->manga=false;
         updateLayers();canvas->setFocus();
     }
     void updateQuickToggle(){
@@ -712,6 +818,7 @@ class MainWindow : public QMainWindow {
     }
     void updateBrushPreview(){
         if(!brushDock)return;
+        if(activeTool==12){brushDock->setIcon(icon("panels-top-left"));brushDock->setToolTip("Opções dos quadros");return;}
         if(activeTool==11){brushDock->setIcon(icon("type"));brushDock->setToolTip("Opções da ferramenta Texto");return;}
         if(activeTool==10){
             const bool erase=optionValues.value("vector.tool",0).toInt()==1;
@@ -750,8 +857,8 @@ class MainWindow : public QMainWindow {
         placeEditorOverlays();canvas->setFocus();
     }
     void selectTool(int i){
-        const bool wasVector=activeTool==10,wasText=activeTool==11;
-        if((wasVector&&i!=10&&activePanel=="Vetor")||(wasText&&i!=11&&activePanel=="Texto"))closePanel();
+        const bool wasVector=activeTool==10,wasText=activeTool==11,wasFrames=activeTool==12;
+        if((wasVector&&i!=10&&activePanel=="Vetor")||(wasText&&i!=11&&activePanel=="Texto")||(wasFrames&&i!=12&&activePanel=="Divisor de quadros"))closePanel();
         const int previousMode=strokeModeForTool(activeTool);
         const int nextMode=strokeModeForTool(i);
         if(previousMode!=nextMode&&sizeBox&&opacityBox){
@@ -765,8 +872,8 @@ class MainWindow : public QMainWindow {
         }
         activeTool=i;
         if(i==4||i==5){lastQuickTool=i;updateQuickToggle();}
-        if(previousMode!=nextMode||(i>=4&&i<=8)||i==10||i==11||wasVector||wasText)updateBrushPreview();
-        canvas->textEditing=i==11;canvas->textDragMode=0;canvas->update();
+        if(previousMode!=nextMode||(i>=4&&i<=8)||i==10||i==11||i==12||wasVector||wasText||wasFrames)updateBrushPreview();
+        canvas->textEditing=i==11;canvas->textDragMode=0;canvas->frameEditing=i==12;canvas->frameDragging=false;canvas->frameHandle=canvas->frameVertex=-1;canvas->update();
         updateSpecialGuide();
         if(auto* b=toolGroup->button(i))b->setChecked(true);
     }
@@ -827,6 +934,8 @@ class MainWindow : public QMainWindow {
         editor=block("editor");auto* l=col(editor,0,0);
         editorMiddle=block();middleLayout=row(editorMiddle,0,0);
         canvas=new Canvas;middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);
+        canvas->frameSelectionChanged=[this]{if(activePanel=="Divisor de quadros"){closePanel();framesPanel();}};
+        canvas->frameAddRequested=[this]{if(activePanel!="Divisor de quadros"){optionValues["frames.mode"]=0;framesPanel();}};
         canvas->textSelected=[this](int){if(activePanel=="Texto")closePanel();textPanel();};
         canvas->textEmptyClicked=[this](QPointF point){
             QMenu menu(canvas);auto* add=menu.addAction(icon("plus"),"Adicionar texto");if(menu.exec(QCursor::pos())==add)addTextDraft(point);
@@ -868,7 +977,7 @@ class MainWindow : public QMainWindow {
             auto* cell=block("dockCell");auto* layout=row(cell,0,0);layout->addWidget(t,0,Qt::AlignCenter);b->addWidget(cell,1);connectButton(t,fn);return t;
         };
         quickToggle=addDock("Lápis / Borracha","pencil",[this]{selectTool(lastQuickTool==4?5:4);});quickToggle->setObjectName("quickTool");quickToggle->setIconSize({35,35});updateQuickToggle();
-        brushDock=addDock("Tipo de pincel","paintbrush",[this]{if(activeTool==8)specialPanel();else if(activeTool==10)vectorPanel();else if(activeTool==11)textPanel();else brushPanel();});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
+        brushDock=addDock("Tipo de pincel","paintbrush",[this]{if(activeTool==8)specialPanel();else if(activeTool==10)vectorPanel();else if(activeTool==11)textPanel();else if(activeTool==12)framesPanel();else brushPanel();});brushDock->setObjectName("brushTip");brushDock->setIconSize({31,31});updateBrushPreview();
         colorDock=addDock("Cor","palette",[this]{colorPanel();});updateSwatch();
         hideDock=addDock("Ocultar barras","chevron-down",[this]{setBarsHidden(!barsHidden);});hideDock->setObjectName("hideBars");
         addDock("Desfazer","undo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
@@ -1926,27 +2035,76 @@ class MainWindow : public QMainWindow {
         connect(tabs,&QButtonGroup::idClicked,w,[=](int i){(*rebuild)(i);});
         (*rebuild)(0);showPanel("Texto",w,570);
     }
+    void addFrameDraft(){
+        const qreal mx=std::min(optionValues.value("frames.marginx",30).toDouble(),std::max(0.0,document.width/2.0-1));
+        const qreal my=std::min(optionValues.value("frames.marginy",30).toDouble(),std::max(0.0,document.height/2.0-1));
+        const QRectF rect(-document.width/2.0+mx,-document.height/2.0+my,document.width-2*mx,document.height-2*my);
+        FrameDraft frame;frame.vertices<<rect.topLeft()<<rect.topRight()<<rect.bottomRight()<<rect.bottomLeft();
+        frame.thickness=optionValues.value("frames.stroke",4).toInt();frame.border=optionValues.value("frames.border",QColor(Qt::black)).value<QColor>();
+        canvas->frameDrafts.append(frame);canvas->frameSelected.clear();optionValues["frames.mode"]=1;canvas->frameMode=1;
+        canvas->update();closePanel();framesPanel();
+    }
     void framesPanel(){
-        if(panelToggle("Divisor de quadros"))return;auto* w=block("panel");auto* l=col(w,9,8);
-        auto* host=block("panel");auto* detail=col(host,0,7);
-        auto rebuild=[=](int mode){replaceVisualBody(host);auto* child=block("panel");auto* c=col(child,0,7);detail->addWidget(child);
-            auto* body=row(nullptr,0,12);auto* pv=new QLabel;pv->setAlignment(Qt::AlignCenter);pv->setFixedSize(146,195);body->addWidget(pv,0,Qt::AlignTop);
-            auto* settings=block("panel");auto* form=col(settings,0,6);body->addWidget(settings,1);c->addLayout(body);
-            auto repaint=[=]{QPixmap pm(140,190);pm.fill(QColor("#f4f5f7"));QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
-                int mx=std::clamp(optionValues.value("frames.marginx",30).toInt()/4,5,34),my=std::clamp(optionValues.value("frames.marginy",30).toInt()/4,5,35);
-                int gapx=std::clamp(optionValues.value("frames.gapx",20).toInt()/4,2,24),gapy=std::clamp(optionValues.value("frames.gapy",40).toInt()/4,2,30);
-                QRectF r(mx,my,140-2*mx,190-2*my);QColor stroke=optionValues.value("frames.border",QColor(Qt::black)).value<QColor>();QColor fill=optionValues.value("frames.fill",QColor(Qt::white)).value<QColor>();fill.setAlpha(optionValues.value("frames.alpha",0).toInt()*255/100);
-                p.setBrush(fill);p.setPen(QPen(stroke,std::clamp(optionValues.value("frames.stroke",4).toInt()/2.0,1.0,5.0)));
-                if(mode==0)p.drawRect(r);else if(mode==3){p.setPen(QPen(QColor("#a6b0bc"),1,Qt::DashLine));p.drawRect(r);}
-                else{qreal h=(r.height()-gapy)/2,qw=(r.width()-gapx)/2;p.drawRect(QRectF(r.left(),r.top(),qw,h));p.drawRect(QRectF(r.left()+qw+gapx,r.top(),qw,h));p.drawRect(QRectF(r.left(),r.top()+h+gapy,r.width(),h));if(mode==2){p.setPen(QPen(QColor("#477cb6"),1.5,Qt::DashLine));p.drawRect(QRectF(r.left()-2,r.top()-2,qw+4,h+4));}}
-                pv->setPixmap(pm);};
-            if(mode==0){visualSlider(form,"frames.marginx","Margem H",0,1000,30," px",repaint);visualSlider(form,"frames.marginy","Margem V",0,1000,30," px",repaint);}
-            if(mode==1||mode==2){visualSlider(form,"frames.gapx","Intervalo H",0,1000,20," px",repaint);visualSlider(form,"frames.gapy","Intervalo V",0,1000,40," px",repaint);}
-            if(mode!=3){visualSlider(form,"frames.stroke","Borda",0,100,4," px",repaint);auto* f=new QFormLayout;form->addLayout(f);colorField(f,"frames.border","Cor da borda",Qt::black,repaint);if(mode==2){colorField(f,"frames.fill","Preenchimento",Qt::white,repaint);visualSlider(form,"frames.alpha","Opacidade",0,100,0,"%",repaint);}}
-            if(mode==3){auto* note=label("Selecionar o quadro no canvas para excluir.","muted");note->setWordWrap(true);form->addWidget(note);}
-            repaint();};
-        tiles(l,"frames.mode",{"Adicionar","Dividir","Editar","Excluir"},"frames",4,0,rebuild);l->addWidget(divider());l->addWidget(host);
-        rebuild(optionValues.value("frames.mode",0).toInt());visualFinish(l);showPanel("Divisor de quadros",w,545);
+        if(panelToggle("Divisor de quadros"))return;
+        auto* w=block("panel");auto* l=col(w,9,8);
+        auto* group=new QButtonGroup(w);group->setObjectName("frameModes");group->setExclusive(true);
+        auto* modes=row(nullptr,0,5);l->addLayout(modes);
+        const QStringList names={"Adicionar quadro","Dividir","Selecionar"};
+        for(int i=0;i<names.size();++i){
+            auto* b=new QPushButton(names[i]);b->setCheckable(true);b->setObjectName("frameMode");b->setMinimumHeight(34);group->addButton(b,i);modes->addWidget(b,1);
+        }
+        const int mode=std::clamp(optionValues.value("frames.mode",0).toInt(),0,2);
+        group->button(mode)->setChecked(true);canvas->frameMode=mode;
+        canvas->frameGapX=optionValues.value("frames.gapx",20).toInt();canvas->frameGapY=optionValues.value("frames.gapy",40).toInt();
+        connect(group,&QButtonGroup::idClicked,w,[this](int next){optionValues["frames.mode"]=next;canvas->frameMode=next;canvas->update();closePanel();framesPanel();});
+        l->addWidget(divider());
+        if(mode==0){
+            auto* sample=new QLabel;sample->setFixedSize(100,132);sample->setAlignment(Qt::AlignCenter);
+            auto* body=row(nullptr,0,12);body->addWidget(sample,0,Qt::AlignTop);auto* settings=block("panel");auto* form=col(settings,0,7);body->addWidget(settings,1);l->addLayout(body);
+            auto repaint=[=]{
+                QPixmap pm(96,128);pm.fill(Qt::white);QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
+                const qreal mx=std::clamp(optionValues.value("frames.marginx",30).toDouble()/std::max(1,document.width)*96,2.0,46.0),my=std::clamp(optionValues.value("frames.marginy",30).toDouble()/std::max(1,document.height)*128,2.0,62.0);
+                const int stroke=optionValues.value("frames.stroke",4).toInt();const auto color=optionValues.value("frames.border",QColor(Qt::black)).value<QColor>();
+                p.setPen(stroke?QPen(color,std::clamp(stroke/3.0,.6,8.0)):QPen(Qt::NoPen));p.setBrush(Qt::NoBrush);p.drawRect(QRectF(mx,my,96-2*mx,128-2*my));sample->setPixmap(pm);
+            };
+            visualSlider(form,"frames.marginx","Margem horizontal",0,std::min(1000,std::max(0,(document.width-2)/2)),30," px",repaint);
+            visualSlider(form,"frames.marginy","Margem vertical",0,std::min(1000,std::max(0,(document.height-2)/2)),30," px",repaint);
+            visualSlider(form,"frames.stroke","Espessura da borda",0,100,4," px",repaint);
+            auto* f=new QFormLayout;form->addLayout(f);colorField(f,"frames.border","Cor da borda",Qt::black,repaint);repaint();
+            auto* add=button("Adicionar quadro","plus",true);add->setObjectName("addFrameDraft");l->addWidget(add);connectButton(add,[this]{addFrameDraft();});
+        }else if(mode==1){
+            auto sync=[this]{canvas->frameGapX=optionValues.value("frames.gapx",20).toInt();canvas->frameGapY=optionValues.value("frames.gapy",40).toInt();canvas->update();};
+            visualSlider(l,"frames.gapx","Intervalo horizontal",0,1000,20," px",sync);
+            visualSlider(l,"frames.gapy","Intervalo vertical",0,1000,40," px",sync);
+            auto* hint=label("Arraste de uma borda à outra para dividir o quadro, inclusive na diagonal.","muted");hint->setWordWrap(true);l->addWidget(hint);
+        }else{
+            auto* hint=label(canvas->frameSelected.isEmpty()?"Toque em um quadro ou arraste na diagonal para selecionar vários.":QString("%1 quadro(s) selecionado(s). Arraste os vértices para deformar.").arg(canvas->frameSelected.size()),"muted");
+            hint->setWordWrap(true);l->addWidget(hint);
+            l->addWidget(label("Atributos do quadro","section"));
+            auto* attributes=block("panel");auto* form=col(attributes,0,7);l->addWidget(attributes);
+            if(!canvas->frameSelected.isEmpty()){
+                const auto& frame=canvas->frameDrafts[*canvas->frameSelected.constBegin()];
+                optionValues["frames.edit.stroke"]=frame.thickness;optionValues["frames.edit.border"]=frame.border;optionValues["frames.edit.fill"]=frame.fill;optionValues["frames.edit.alpha"]=frame.fillOpacity;
+            }
+            auto edit=[this](const QString& key){
+                for(int i:canvas->frameSelected){auto& f=canvas->frameDrafts[i];
+                    if(key=="stroke")f.thickness=optionValues["frames.edit.stroke"].toInt();
+                    else if(key=="border")f.border=optionValues["frames.edit.border"].value<QColor>();
+                    else if(key=="fill")f.fill=optionValues["frames.edit.fill"].value<QColor>();
+                    else if(key=="alpha")f.fillOpacity=optionValues["frames.edit.alpha"].toInt();
+                }canvas->update();
+            };
+            visualSlider(form,"frames.edit.stroke","Espessura da borda",0,100,4," px",[=]{edit("stroke");});
+            auto* f=new QFormLayout;form->addLayout(f);
+            colorField(f,"frames.edit.border","Cor da borda",Qt::black,[=]{edit("border");});
+            colorField(f,"frames.edit.fill","Cor de preenchimento",Qt::white,[=]{edit("fill");});
+            visualSlider(form,"frames.edit.alpha","Opacidade do preenchimento",0,100,0,"%",[=]{edit("alpha");});
+            attributes->setEnabled(!canvas->frameSelected.isEmpty());
+            auto* del=button("Excluir selecionados");del->setIcon(panelIcon("trash-2"));del->setObjectName("deleteFrameDraft");del->setEnabled(!canvas->frameSelected.isEmpty());l->addWidget(del);
+            connectButton(del,[this]{for(int i=int(canvas->frameDrafts.size())-1;i>=0;--i)if(canvas->frameSelected.contains(i))canvas->frameDrafts.removeAt(i);canvas->frameSelected.clear();if(canvas->frameDrafts.isEmpty())optionValues["frames.mode"]=0;canvas->update();closePanel();framesPanel();});
+        }
+        auto* done=button("Concluir","check");done->setObjectName("frameDone");l->addWidget(done,0,Qt::AlignRight);connectButton(done,[this]{canvas->frameSelected.clear();canvas->update();closePanel();});
+        showPanel("Divisor de quadros",w,510);canvas->update();
     }
     void canvasOperationPanel(int op){
         auto* w=block("panel");auto* l=col(w,9,8);
@@ -2244,6 +2402,19 @@ public:
         for(auto* b:optionWindow->findChildren<QPushButton*>())if(b->isVisible()&&b->text()=="Excluir texto selecionado"){b->click();break;}
         QApplication::processEvents();if(canvas->textDrafts.size()!=1||canvas->textDrafts.front().id!=firstTextId)return false;
         selectTool(4);if(canvas->textEditing||activePanel=="Texto"||sizeBox->value()!=savedBrushSize)return false;
+        optionValues["frames.mode"]=0;activateTool(12);QApplication::processEvents();
+        auto* addFrame=optionWindow->findChild<QPushButton*>("addFrameDraft");
+        if(!addFrame||!canvas->frameEditing)return false;
+        addFrame->click();QApplication::processEvents();if(canvas->frameDrafts.size()!=1||canvas->frameMode!=1)return false;
+        canvas->splitPreviewFrames(QPointF(0,-document.height),QPointF(0,document.height));
+        if(canvas->frameDrafts.size()!=2)return false;
+        auto* frameModes=optionWindow->findChild<QButtonGroup*>("frameModes");if(!frameModes)return false;
+        frameModes->button(2)->click();QApplication::processEvents();
+        canvas->selectPreviewFrames(QPointF(-document.width,-document.height),QPointF(document.width,document.height));QApplication::processEvents();
+        if(canvas->frameSelected.size()!=2)return false;
+        auto* deleteFrame=optionWindow->findChild<QPushButton*>("deleteFrameDraft");if(!deleteFrame||!deleteFrame->isEnabled())return false;
+        deleteFrame->click();QApplication::processEvents();if(!canvas->frameDrafts.isEmpty())return false;
+        selectTool(4);if(canvas->frameEditing||activePanel=="Divisor de quadros")return false;
         hideDock->click();QApplication::processEvents();
         if(!barsHidden||quickTools->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
         hideDock->click();QApplication::processEvents();
@@ -2372,7 +2543,7 @@ int main(int argc,char** argv){
       #optionWindow QToolButton#visualTile:checked { background:#506780; border:1px solid #a2bbd4; color:white; font-weight:600; }
       #optionWindow QToolButton#visualTile:hover { border-color:#9cbbdb; }
       #optionWindow QPushButton#effectTab { background:#202d3e; padding:5px 3px; font-size:11px; border-radius:4px; border:1px solid #405269; }
-      #optionWindow QPushButton#effectTab:checked { background:#506780; border-color:#a2bbd4; color:#ffffff; }
+      #optionWindow QPushButton#effectTab:checked, #optionWindow QPushButton#frameMode:checked { background:#506780; border-color:#a2bbd4; color:#ffffff; }
       #optionWindow #effectGrid { background:#192331; border:0; padding:3px; border-radius:5px; }
       #optionWindow #effectGrid::item { padding:2px; border:1px solid transparent; color:#e9eff8; font-size:11px; }
       #optionWindow #effectGrid::item:selected { background:#42566d; border:1px solid #9dbbd8; }
