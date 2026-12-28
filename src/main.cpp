@@ -266,11 +266,11 @@ class MainWindow : public QMainWindow {
     QStackedWidget* galleryBody=nullptr;
     bool selecting=false; int currentArtwork=0;
     QDockWidget *dock=nullptr,*referenceDock=nullptr; QString activePanel;
-    Canvas* canvas=nullptr; QLabel *docLabel=nullptr,*layerCount=nullptr;
+    Canvas* canvas=nullptr; QLabel *layerCount=nullptr;
     QWidget *rail=nullptr,*editorMiddle=nullptr; QHBoxLayout* middleLayout=nullptr; QVBoxLayout* railLayout=nullptr;
     QButtonGroup* toolGroup=nullptr;
     QToolButton *colorDock=nullptr,*quickToggle=nullptr,*brushDock=nullptr,*hideDock=nullptr,*layersDock=nullptr;
-    QWidget *editorHeader=nullptr,*sizeControls=nullptr,*bottomDock=nullptr;
+    QWidget *quickTools=nullptr,*sizeControls=nullptr,*bottomDock=nullptr;
     bool barsHidden=false;
     int lastQuickTool=4;
     QDoubleSpinBox* sizeBox=nullptr; QSpinBox* opacityBox=nullptr;
@@ -397,7 +397,7 @@ class MainWindow : public QMainWindow {
     void openDocument(int id){
         auto& item=gallery.get(id);currentArtwork=id;document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
         showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->reset();canvas->grid=false;canvas->manga=false;
-        docLabel->setText(QString::fromStdWString(item.name)+"  ·  "+dimensions(item.width,item.height));updateLayers();canvas->setFocus();
+        updateLayers();canvas->setFocus();
     }
     void updateQuickToggle(){
         if(!quickToggle)return;
@@ -438,7 +438,7 @@ class MainWindow : public QMainWindow {
         p.end();brushDock->setIcon(QIcon(pm));brushDock->setToolTip(brushes[brushIndex]+" · selecionar pincel");
     }
     void setBarsHidden(bool hidden){
-        barsHidden=hidden;editorHeader->setVisible(!hidden);sizeControls->setVisible(!hidden);
+        barsHidden=hidden;quickTools->setVisible(!hidden);sizeControls->setVisible(!hidden);
         rail->setVisible(!hidden&&toolPosition!=2);
         if(hidden){closePanel();referenceDock->hide();}
         // Keep the bottom dock available so the same arrow restores the workspace.
@@ -456,21 +456,24 @@ class MainWindow : public QMainWindow {
         if(!rail||!canvas)return;
         const int reserved=bottomDock?bottomDock->height():58;
         const int controlHeight=(!barsHidden&&sizeControls)?sizeControls->height():0;
-        const int usable=std::max(0,canvas->height()-reserved-controlHeight);
+        const int topReserve=toolPosition==1&&quickTools&&!barsHidden?quickTools->height()+18:0;
+        const int usable=std::max(0,canvas->height()-reserved-controlHeight-topReserve);
         const int buttonHeight=std::clamp((usable-24)/15,27,40);
         rail->setFixedSize(58,15*buttonHeight+8);
         for(auto* b:toolGroup->buttons())b->setFixedSize(52,buttonHeight);
         const int x=toolPosition==1?std::max(6,canvas->width()-rail->width()-6):6;
-        const int y=std::max(4,(usable-rail->height())/2);
+        const int y=topReserve+std::max(4,(usable-rail->height())/2);
         rail->move(x,y);rail->raise();
     }
     void placeEditorOverlays(){
-        if(!bottomDock||!sizeControls||!canvas)return;
+        if(!bottomDock||!sizeControls||!canvas||!quickTools)return;
+        const QSize quickSize=quickTools->sizeHint();
+        quickTools->setGeometry(std::max(0,canvas->width()-quickSize.width()-10),10,quickSize.width(),quickSize.height());
         const int dockY=std::max(0,canvas->height()-bottomDock->height());
         bottomDock->setGeometry(0,dockY,canvas->width(),58);
         const int width=std::min(canvas->width(),sizeControls->sizeHint().width());
         sizeControls->setGeometry((canvas->width()-width)/2,std::max(0,dockY-sizeControls->height()),width,48);
-        placeRail();sizeControls->raise();bottomDock->raise();
+        placeRail();quickTools->raise();sizeControls->raise();bottomDock->raise();
         if(layerWindow){
             layerWindow->fit();
             const int limit=std::max(0,dockY-sizeControls->height()-layerWindow->height()-6);
@@ -483,16 +486,16 @@ class MainWindow : public QMainWindow {
         for(int i=0;i<15;++i)if(auto* b=toolGroup->button(i))b->setToolTip(showTips?QString::fromUtf8(tools[i].name):"");
     }
     void buildEditor(){
-        editor=block("editor");auto* l=col(editor,0,0);auto* header=block("chrome");editorHeader=header;auto* h=row(header,8,8);
-        auto* back=tool("Voltar à galeria","chevron-left");h->addWidget(back);docLabel=label("Documento","heading");h->addWidget(docLabel);h->addStretch();
+        editor=block("editor");auto* l=col(editor,0,0);
+        editorMiddle=block();middleLayout=row(editorMiddle,0,0);
+        canvas=new Canvas;middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);
+        // Keep only the seven quick tools, floating in the upper-right corner.
+        quickTools=block("quickTools");quickTools->setParent(canvas);quickTools->setAttribute(Qt::WA_StyledBackground,true);auto* h=row(quickTools,4,5);
         auto addQuick=[&](QString name,QString glyph,std::function<void()> fn){auto* b=tool(name,glyph);h->addWidget(b);connectButton(b,fn);};
         addQuick("Visualização","maximize",[this]{viewPanel();});addQuick("Seleção","square-dashed",[this]{auxPanel("Seleção",{"Selecionar tudo","Inverter seleção","Limpar seleção"});});
         addQuick("Estabilizador","activity",[this]{auxPanel("Estabilizador",{"Ativar estabilizador","Suavização"},true);});
         addQuick("Formas","shapes",[this]{auxPanel("Formas",{"Linha","Retângulo","Elipse"});});addQuick("Régua","ruler",[this]{auxPanel("Régua",{"Reta","Simetria","Perspectiva"});});
-        addQuick("Materiais","images",[this]{notice("Materiais requerem um motor de imagens.");});addQuick("Preferências","settings-2",[this]{settingsPanel();});l->addWidget(header);
-        connectButton(back,[this]{openGallery();});
-        editorMiddle=block();middleLayout=row(editorMiddle,0,0);
-        canvas=new Canvas;middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);
+        addQuick("Materiais","images",[this]{notice("Materiais requerem um motor de imagens.");});addQuick("Preferências","settings-2",[this]{settingsPanel();});
         // Float above the viewport, not in a full-height column that displaces the canvas.
         rail=block("rail");rail->setParent(canvas);rail->setAttribute(Qt::WA_StyledBackground,true);
         rail->setFixedSize(58,578);railLayout=col(rail,3,0);
@@ -530,7 +533,7 @@ class MainWindow : public QMainWindow {
         addDock("Refazer","redo-2",[this]{if(undoMessage)notice("Nenhuma alteração de pintura.");});
         layersDock=addDock("Camadas","layers",[this]{layersPanel();});
         addDock("Voltar","chevron-left",[this]{openGallery();});
-        sizeControls->show();bottomDock->show();placeEditorOverlays();
+        quickTools->show();sizeControls->show();bottomDock->show();placeEditorOverlays();
         // Preserve access to the existing popup mode without adding a ninth dock button.
         canvas->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(canvas,&QWidget::customContextMenuRequested,this,[this](const QPoint&){if(toolPosition==2&&!barsHidden)toolsPanel();});
@@ -778,16 +781,19 @@ public:
         if(rail->parentWidget()!=canvas||rail->width()!=58||rail->height()<500||!rail->isVisible()||
             rail->x()!=6||toolGroup->buttons().size()!=15||bottomDock->parentWidget()!=canvas||
             sizeControls->parentWidget()!=canvas||bottomDock->geometry().bottom()!=canvas->height()-1||
-            sizeControls->geometry().bottom()+1!=bottomDock->y())return false;
+            sizeControls->geometry().bottom()+1!=bottomDock->y()||
+            quickTools->parentWidget()!=canvas||quickTools->geometry().right()!=canvas->width()-11||
+            quickTools->y()!=10||quickTools->findChildren<QToolButton*>(QString(),Qt::FindDirectChildrenOnly).size()!=7||
+            editor->layout()->count()!=1)return false;
         toolPosition=1;updateRail();if(rail->geometry().right()!=canvas->width()-7)return false;
         toolPosition=2;updateRail();if(rail->isVisible())return false;
         toolPosition=previousPosition;updateRail();
         quickToggle->click();if(activeTool!=5)return false;
         quickToggle->click();if(activeTool!=4)return false;
         hideDock->click();QApplication::processEvents();
-        if(!barsHidden||editorHeader->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
+        if(!barsHidden||quickTools->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
         hideDock->click();QApplication::processEvents();
-        if(barsHidden||!editorHeader->isVisible()||!sizeControls->isVisible())return false;
+        if(barsHidden||!quickTools->isVisible()||!sizeControls->isVisible())return false;
         for(auto f:{&MainWindow::brushPanel,&MainWindow::colorPanel,&MainWindow::viewPanel,&MainWindow::settingsPanel,&MainWindow::toolsPanel}){(this->*f)();QApplication::processEvents();if(!dock->isVisible())return false;}
         layersPanel();QApplication::processEvents();
         if(!layerWindow||!layerWindow->isVisible()||dock->isVisible()||layerWindow->parentWidget()!=canvas)return false;
@@ -820,6 +826,9 @@ int main(int argc,char** argv){
       #brand { font-size:54px; font-weight:700; background:transparent; }
       #homeSubtitle { color:#b2c0d3; font-size:15px; background:transparent; }
       #chrome { background:#172335; }
+      #quickTools { background:rgba(16,24,39,209); border:0; border-radius:8px; }
+      #quickTools QToolButton { background:transparent; border:0; }
+      #quickTools QToolButton:hover { background:rgba(255,255,255,26); border-radius:6px; }
       #rail { background:rgba(16,24,39,209); border:0; border-radius:8px; }
       #rail QToolButton { background:transparent; border:0; padding:0; }
       #editor { background:#dce2ea; }
