@@ -288,8 +288,9 @@ class MainWindow : public QMainWindow {
     bool showTips=true,undoMessage=true;
     QColor currentColor=Qt::black,previousColor=Qt::black;
     QVector<QColor> swatches={Qt::black,Qt::white,QColor("#eb3030"),QColor("#fc9321"),QColor("#f9e531"),QColor("#22ab41"),QColor("#10b6de"),QColor("#2158d1"),QColor("#6d37b8"),QColor("#f550b1"),QColor("#8c8c8c"),QColor("#b56b37")};
-    QVector<int> customBrushes,customErasers,customSmudges;bool customBrushActive=false,customEraserActive=false,customSmudgeActive=false;
-    int eraserIndex=0,smudgeIndex=0;
+    QVector<int> customBrushes,customErasers,customSmudges,customBlurs;
+    bool customBrushActive=false,customEraserActive=false,customSmudgeActive=false,customBlurActive=false;
+    int eraserIndex=0,smudgeIndex=0,blurIndex=0;
     QStringList brushes={"Caneta suave","Caneta dura","Caneta com sangramento","Marcador suave","Marcador duro","Marcador desvanecido","Aerógrafo normal","Aerógrafo triangular","Aerógrafo trapézio 20%","Aerógrafo trapézio 40%","Lápis nº 2","Aquarela opaca"};
     LayerWindow* layerWindow=nullptr;
     LayerWindow* optionWindow=nullptr;
@@ -547,18 +548,22 @@ class MainWindow : public QMainWindow {
         quickToggle->setIcon(QIcon(pm));
         quickToggle->setToolTip(lastQuickTool==4?"Lápis ativo · alternar para borracha":"Borracha ativa · alternar para lápis");
     }
+    int strokeModeForTool(int tool) const {return tool>=4&&tool<=7?tool:lastQuickTool;}
+    QString strokeFamily(int mode) const {return mode==7?"blur":mode==6?"smudge":mode==5?"eraser":"brush";}
+    int strokeTipIndex(int mode) const {return mode==7?blurIndex:mode==6?smudgeIndex:mode==5?eraserIndex:brushIndex;}
+    QString strokeTipHint(int mode) const {
+        return mode==7?" · selecionar ponta de desfoque":mode==6?" · selecionar ponta de borrar":mode==5?" · selecionar borracha":" · selecionar pincel";
+    }
     QString strokeProfileKey(int mode) const {
-        const bool eraser=mode==5,smudge=mode==6;
-        return QString("%1.%2.%3.").arg(smudge?"smudge":eraser?"eraser":"brush")
-            .arg((smudge?customSmudgeActive:eraser?customEraserActive:customBrushActive)?"custom":"basic")
-            .arg(smudge?smudgeIndex:eraser?eraserIndex:brushIndex);
+        const bool custom=mode==7?customBlurActive:mode==6?customSmudgeActive:mode==5?customEraserActive:customBrushActive;
+        return QString("%1.%2.%3.").arg(strokeFamily(mode)).arg(custom?"custom":"basic").arg(strokeTipIndex(mode));
     }
     double strokeDefaultSize(int mode,int index) const {
         return mode!=4?(index<3?8:index<6?12:index<10?32:index==10?4:15):(index<3?3:index<6?6:index<10?8:index==10?4:15);
     }
     void updateBrushPreview(){
         if(!brushDock)return;
-        const int mode=activeTool==6?6:lastQuickTool;const bool eraser=mode==5,smudge=mode==6;const int tipIndex=smudge?smudgeIndex:eraser?eraserIndex:brushIndex;
+        const int mode=strokeModeForTool(activeTool);const int tipIndex=strokeTipIndex(mode);
         QPixmap pm(72,72);pm.fill(Qt::transparent);
         QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);p.setBrush(QColor("#f5f5f5"));p.drawEllipse(QPointF(36,36),31,31);
@@ -574,7 +579,7 @@ class MainWindow : public QMainWindow {
         }else if(tipIndex==0||tipIndex==2||tipIndex==3||tipIndex==5){
             QRadialGradient grad(center,19);grad.setColorAt(0,dark);grad.setColorAt(.65,dark);grad.setColorAt(1,QColor(21,21,21,0));p.setBrush(grad);p.drawEllipse(center,19,19);
         }else{p.setBrush(dark);p.drawEllipse(center,17,tipIndex==4?13:17);}
-        p.end();brushDock->setIcon(QIcon(pm));brushDock->setToolTip(optionValues.value(strokeProfileKey(mode)+"name",brushes[tipIndex]).toString()+(smudge?" · selecionar ponta de borrar":eraser?" · selecionar borracha":" · selecionar pincel"));
+        p.end();brushDock->setIcon(QIcon(pm));brushDock->setToolTip(optionValues.value(strokeProfileKey(mode)+"name",brushes[tipIndex]).toString()+strokeTipHint(mode));
     }
     void setBarsHidden(bool hidden){
         barsHidden=hidden;quickTools->setVisible(!hidden);sizeControls->setVisible(!hidden);
@@ -587,20 +592,20 @@ class MainWindow : public QMainWindow {
         placeEditorOverlays();canvas->setFocus();
     }
     void selectTool(int i){
-        const int previousMode=activeTool==6?6:lastQuickTool;
-        const int nextMode=i==6?6:(i==4||i==5?i:lastQuickTool);
+        const int previousMode=strokeModeForTool(activeTool);
+        const int nextMode=strokeModeForTool(i);
         if(previousMode!=nextMode&&sizeBox&&opacityBox){
             const QString previous=strokeProfileKey(previousMode);
             optionValues[previous+"size"]=sizeBox->value();optionValues[previous+"opacity"]=opacityBox->value();
-            if(activePanel=="Pincéis"||activePanel=="Borrachas"||activePanel=="Borrar")closePanel();
+            if(activePanel=="Pincéis"||activePanel=="Borrachas"||activePanel=="Borrar"||activePanel=="Desfoque")closePanel();
             const QString next=strokeProfileKey(nextMode);
-            const int index=nextMode==6?smudgeIndex:nextMode==5?eraserIndex:brushIndex;
+            const int index=strokeTipIndex(nextMode);
             sizeBox->setValue(optionValues.value(next+"size",strokeDefaultSize(nextMode,index)).toDouble());
             opacityBox->setValue(optionValues.value(next+"opacity",100).toInt());
         }
         activeTool=i;
         if(i==4||i==5){lastQuickTool=i;updateQuickToggle();}
-        if(previousMode!=nextMode||i==4||i==5||i==6)updateBrushPreview();
+        if(previousMode!=nextMode||(i>=4&&i<=7))updateBrushPreview();
         if(auto* b=toolGroup->button(i))b->setChecked(true);
     }
     void placeRail(){
@@ -720,25 +725,26 @@ class MainWindow : public QMainWindow {
         l->addLayout(g);l->addStretch();showPanel("Ferramentas",w,columns==1?270:415,Qt::LeftDockWidgetArea);
     }
     void brushPanel(){
-        const int mode=activeTool==6?6:lastQuickTool;
-        const bool smudge=mode==6,eraser=mode==5,textured=eraser||smudge;
-        const QString panelName=smudge?"Borrar":eraser?"Borrachas":"Pincéis";
+        const int mode=strokeModeForTool(activeTool);
+        const bool blur=mode==7,smudge=mode==6,eraser=mode==5,textured=mode!=4,softTool=blur||smudge;
+        const QString panelName=blur?"Desfoque":smudge?"Borrar":eraser?"Borrachas":"Pincéis";
         if(panelToggle(panelName))return;
-        int* selectedIndex=smudge?&smudgeIndex:eraser?&eraserIndex:&brushIndex;
-        bool* customActive=smudge?&customSmudgeActive:eraser?&customEraserActive:&customBrushActive;
-        QVector<int>* customCollection=smudge?&customSmudges:eraser?&customErasers:&customBrushes;
-        const QString family=smudge?"smudge":eraser?"eraser":"brush";
+        int* selectedIndex=blur?&blurIndex:smudge?&smudgeIndex:eraser?&eraserIndex:&brushIndex;
+        bool* customActive=blur?&customBlurActive:smudge?&customSmudgeActive:eraser?&customEraserActive:&customBrushActive;
+        QVector<int>* customCollection=blur?&customBlurs:smudge?&customSmudges:eraser?&customErasers:&customBrushes;
+        const QString family=strokeFamily(mode);
         auto* w=block("brushEditor");auto* root=row(w,4,8);
         auto* library=block("brushLibraryDark");auto* lib=col(library,6,5);root->addWidget(library,37);
         auto* collections=new QButtonGroup(w);collections->setExclusive(true);auto* collectionRow=row(nullptr,0,4);lib->addLayout(collectionRow);
         for(int i=0;i<2;++i){auto* b=button(i==0?"Básicos":"Personalizados");b->setObjectName("brushTab");b->setCheckable(true);b->setChecked(i==int((*customActive)));collections->addButton(b,i);collectionRow->addWidget(b,1);}
-        auto* search=new QLineEdit;search->setPlaceholderText(smudge?"Buscar ponta":eraser?"Buscar borracha":"Buscar pincel");search->setClearButtonEnabled(true);lib->addWidget(search);
+        auto* search=new QLineEdit;search->setPlaceholderText(softTool?"Buscar ponta":eraser?"Buscar borracha":"Buscar pincel");search->setClearButtonEnabled(true);lib->addWidget(search);
         auto* list=new QListWidget;list->setObjectName("brushCatalog");list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);lib->addWidget(list,1);
         auto* options=block("panel");auto* opt=col(options,2,6);root->addWidget(options,63);
         auto* head=row(nullptr,0,5);opt->addLayout(head);
         auto* name=label(brushes[(*selectedIndex)],"section");head->addWidget(name,1);
         auto* collapse=tool("Ocultar ajustes","chevron-down");collapse->setFixedSize(27,26);collapse->setMinimumSize(27,26);head->addWidget(collapse);
         auto* preview=new QLabel;preview->setAlignment(Qt::AlignCenter);preview->setMinimumHeight(88);preview->setStyleSheet(eraser?"background:#0b0e13;border-radius:5px;":"background:#f8fafb;border-radius:5px;");opt->addWidget(preview);
+        if(blur)preview->setToolTip("Amostra ilustrativa: bordas originais à esquerda e suavizadas à direita");
         auto* advanced=block("panel");auto* adv=col(advanced,0,5);opt->addWidget(advanced,1);
         auto* tabs=new QButtonGroup(w);tabs->setExclusive(true);auto* tabRow=row(nullptr,0,3);adv->addLayout(tabRow);
         const QStringList names={"Básico","Afinamento","Forma","Variação",textured?"Textura":"Tipo","Dinâmica","Ajustes"};
@@ -750,13 +756,37 @@ class MainWindow : public QMainWindow {
         auto key=[this,mode]{return strokeProfileKey(mode);};
         auto defaultSize=[this,mode](int i)->double{return strokeDefaultSize(mode,i);};
         auto brushName=[=]{return optionValues.value(key()+"name",brushes[(*selectedIndex)]).toString();};
-        auto stroke=[eraser,smudge](int id,double width,int amplitude,QColor color,bool large){
+        auto stroke=[eraser,smudge,blur](int id,double width,int amplitude,QColor color,bool large){
             QPixmap pm(large?420:150,large?88:24);pm.fill(large?QColor(eraser?"#0b0e13":"#f8fafb"):QColor(Qt::transparent));
             QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
             if(large&&!eraser){for(int y=0;y<pm.height();y+=11)for(int x=0;x<pm.width();x+=11)if((x/11+y/11)%2)p.fillRect(x,y,11,11,QColor("#ebedf0"));}
             color.setAlpha(std::clamp(amplitude,0,100)*255/100);QPainterPath path;
             qreal W=pm.width(),H=pm.height();path.moveTo(W*.06,H*.65);path.cubicTo(W*.25,H*.05,W*.61,H*.94,W*.94,H*.28);
             const qreal penWidth=std::clamp(width,0.5,large?32.0:9.0);
+            if(blur&&large){
+                // A synthetic before/after sample of a sharp edge softened by the tip.
+                // This is a UI preview only; the document pixels are not modified.
+                const QColor light("#c6d6e5"),dark("#455b78");
+                const qreal softness=std::clamp((width+6.0)*(id==1?0.65:1.0)*amplitude/100.0,0.0,22.0);
+                for(int band=0;band<4;++band){
+                    const qreal y=band*H/4;
+                    p.fillRect(QRectF(0,y,W*.5,H/4),band%2?dark:light);
+                }
+                if(softness<0.1){
+                    for(int band=0;band<4;++band)p.fillRect(QRectF(W*.5,band*H/4,W*.5,H/4),band%2?dark:light);
+                }else{
+                    QLinearGradient grad(0,0,0,H);
+                    const qreal edge=std::min(softness/H,.12);
+                    grad.setColorAt(0,light);
+                    for(int band=1;band<4;++band){
+                        const qreal t=band*.25;
+                        grad.setColorAt(t-edge,band%2?light:dark);
+                        grad.setColorAt(t+edge,band%2?dark:light);
+                    }
+                    grad.setColorAt(1,dark);p.fillRect(QRectF(W*.5,0,W*.5,H),grad);
+                }
+                p.setPen(QPen(QColor("#f8fafb"),1));p.drawLine(QPointF(W*.5,0),QPointF(W*.5,H));p.end();return pm;
+            }
             if(smudge&&large){
                 // Illustrative tip preview, not a rendering of the drawing engine.
                 p.fillRect(QRectF(0,0,W*.52,H),QColor("#b4c5d8"));
@@ -800,9 +830,9 @@ class MainWindow : public QMainWindow {
             }else if(tab==1){
                 select("blurShape","Forma de desfoque",{"Desativada","Suave"});slider("blur","Grau de desfoque");slider("begin","Desfoque inicial");slider("middle","Desfoque intermediário");slider("end","Desfoque final");slider("jitter","Variação de desfoque");check("customFade","Afinamento personalizado");
             }else if(tab==2){
-                select("pattern",smudge?"Padrão da ponta":eraser?"Padrão da borracha":"Padrão do pincel",{"Redondo","Elíptico","Texturizado"});slider("spacing","Espaçamento",5,1,200);slider("patternOpacity","Opacidade do padrão",100);
-                if(!smudge)check("saturation","Limitar acúmulo de opacidade",true);check("decrease","Reduzir opacidade");slider("angle","Ângulo inicial",0,-180,180,"°");
-                check("rotation","Acompanhar rotação");slider("aspect","Proporção",0,-100,100);check("aa","Suavização de bordas",true);if(!smudge)check("separate","Separar traços",true);
+                select("pattern",softTool?"Padrão da ponta":eraser?"Padrão da borracha":"Padrão do pincel",{"Redondo","Elíptico","Texturizado"});slider("spacing","Espaçamento",5,1,200);slider("patternOpacity","Opacidade do padrão",100);
+                if(!softTool)check("saturation","Limitar acúmulo de opacidade",true);check("decrease","Reduzir opacidade");slider("angle","Ângulo inicial",0,-180,180,"°");
+                check("rotation","Acompanhar rotação");slider("aspect","Proporção",0,-100,100);check("aa","Suavização de bordas",true);if(!softTool)check("separate","Separar traços",true);
                 slider("dots","Pontos");check("addOpacity","Somar opacidade");check("constantOpacity","Opacidade constante");check("less3","Espaçamento abaixo de 3 px");check("msaa","Borda de alta qualidade (MSAA)");
                 check("ellipseCenter","Vincular centro à régua elíptica");check("billboard","Billboard na régua de matriz");check("fixedThickness","Espessura fixa");check("perspective","Matriz em perspectiva");check("max30","Limitar espaçamento acima de 30 px");
             }else if(tab==3){
@@ -824,7 +854,7 @@ class MainWindow : public QMainWindow {
                 section("Pressão");slider("pressureSize","Pressão — espessura",100,-100,100);slider("pressureOpacity","Pressão — opacidade",0,-100,100);slider("pressureBlur","Pressão — desfoque",0,-100,100);
             }else{
                 slider("min","Espessura mínima",0,0,1000," px");slider("max","Espessura máxima",1000,1,1000," px");
-                if(!textured)select("blend","Modo de mesclagem",blendModes);auto* form=new QFormLayout;c->addLayout(form);auto* rename=new QLineEdit(brushName());form->addRow(smudge?"Nome da ponta":eraser?"Nome da borracha":"Nome do pincel",rename);
+                if(!textured)select("blend","Modo de mesclagem",blendModes);auto* form=new QFormLayout;c->addLayout(form);auto* rename=new QLineEdit(brushName());form->addRow(softTool?"Nome da ponta":eraser?"Nome da borracha":"Nome do pincel",rename);
                 connect(rename,&QLineEdit::editingFinished,body,[=]{auto n=rename->text().trimmed();if(!n.isEmpty()){optionValues[key()+"name"]=n;previewStroke();}});
                 check("stabilizer","Estabilizador personalizado");if(!textured)check("lock","Bloquear configurações do pincel");
                 auto* reset=button("Restaurar configurações","undo-2");c->addWidget(reset);connectButton(reset,[=]{
@@ -837,7 +867,7 @@ class MainWindow : public QMainWindow {
         auto selectBrush=[=](int i,bool custom){
             optionValues[key()+"size"]=sizeBox->value();optionValues[key()+"opacity"]=opacityBox->value();
             (*selectedIndex)=i;(*customActive)=custom;sizeBox->setValue(optionValues.value(key()+"size",defaultSize(i)).toDouble());opacityBox->setValue(optionValues.value(key()+"opacity",100).toInt());
-            updateBrushPreview();brushDock->setToolTip(brushName()+(smudge?" · selecionar ponta de borrar":eraser?" · selecionar borracha":" · selecionar pincel"));previewStroke();(*rebuild)(tabs->checkedId());
+            updateBrushPreview();brushDock->setToolTip(brushName()+strokeTipHint(mode));previewStroke();(*rebuild)(tabs->checkedId());
         };
         auto populate=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakPopulate=populate;
         *populate=[=]{
@@ -1356,9 +1386,6 @@ class MainWindow : public QMainWindow {
         connectButton(clear,[this]{notice("Limpar seleção · necessita do motor de desenho.");});
         showPanel("Laço",w,507);
     }
-    void strokePanel(QString name,QString k){configPanel(name,330,[this,k](auto* f,auto*){
-        number(f,k+"size","Espessura",1,1000,qRound(sizeBox->value())," px");number(f,k+"strength","Intensidade",0,100,50,"%");choice(f,k+"target","Referência",{"Camada atual","Todas as camadas"});
-    });}
     void specialPanel(){configPanel("Caneta especial",360,[this](auto* f,auto*){
         choice(f,"special.type","Tipo",{"Liquificar","Preenchimento com laço","Borracha com laço","Clonagem"});choice(f,"special.liquify","Liquificar",{"Empurrar","Expandir","Contrair","Girar à esquerda","Girar à direita","Reconstruir"});
         number(f,"special.size","Espessura",1,1000,40," px");number(f,"special.strength","Intensidade",0,100,50,"%");flag(f,"special.aa","Suavização",true);
@@ -1515,7 +1542,7 @@ class MainWindow : public QMainWindow {
         selectTool(i);
         switch(i){
         case 0:transformPanel();break;case 1:fillPanel(true);break;case 2:lassoPanel();break;case 3:filterPanel();break;
-        case 4:case 5:closePanel();break;case 6:brushPanel();break;case 7:strokePanel("Desfoque","blur.");break;
+        case 4:case 5:closePanel();break;case 6:case 7:brushPanel();break;
         case 8:specialPanel();break;case 9:fillPanel(false);break;case 10:vectorPanel();break;case 11:textPanel();break;case 12:framesPanel();break;case 13:eyedropperPanel();break;case 14:canvasPanel();break;
         }
     }
@@ -1636,7 +1663,16 @@ public:
         sizeBox->setValue(23.5);opacityBox->setValue(61);
         selectTool(4);if(sizeBox->value()!=savedBrushSize||opacityBox->value()!=savedBrushOpacity||activePanel=="Borrar")return false;
         activateTool(6);if(sizeBox->value()!=23.5||opacityBox->value()!=61)return false;
-        selectTool(4);
+        activateTool(7);QApplication::processEvents();
+        if(activePanel!="Desfoque"||!optionWindow||!optionWindow->isVisible()||lastQuickTool!=4)return false;
+        textureTab=nullptr;for(auto* b:optionWindow->findChildren<QPushButton*>("brushTab")){
+            if(b->text()=="Tipo")return false;if(b->text()=="Textura")textureTab=b;
+        }
+        if(!textureTab)return false;textureTab->click();QApplication::processEvents();
+        sizeBox->setValue(37.5);opacityBox->setValue(42);
+        activateTool(6);if(activePanel!="Borrar"||sizeBox->value()!=23.5||opacityBox->value()!=61)return false;
+        activateTool(7);if(activePanel!="Desfoque"||sizeBox->value()!=37.5||opacityBox->value()!=42)return false;
+        selectTool(4);if(sizeBox->value()!=savedBrushSize||opacityBox->value()!=savedBrushOpacity||activePanel=="Desfoque")return false;
         hideDock->click();QApplication::processEvents();
         if(!barsHidden||quickTools->isVisible()||sizeControls->isVisible()||rail->isVisible()||!hideDock->isVisible())return false;
         hideDock->click();QApplication::processEvents();
