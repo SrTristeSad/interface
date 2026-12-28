@@ -1074,7 +1074,20 @@ public:
     }
     bool capture(const QString& path){
         resize(1280,820);toolPosition=0;updateRail();
-        openGallery();const int id=gallery.add(L"Sem título",false,1800,2400);openDocument(id);
+        QDir().mkpath(path);
+        openGallery();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Galeria-Vazia.png")))return false;
+        const int pasta=gallery.add(L"Ilustrações",true);
+        gallery.add(L"Quadrinhos",true);
+        gallery.add(L"Estudo",false,1280,1280);
+        const int id=gallery.add(L"Sem título",false,1800,2400);
+        gallery.add(L"Paisagem",false,1920,1080);
+        gallery.enter(pasta);gallery.add(L"Rascunho",false,1000,1400);gallery.back();
+        refreshGallery();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Galeria.png")))return false;
+        gallery.enter(pasta);refreshGallery();QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Galeria-Pasta.png")))return false;
+        gallery.back();openDocument(id);
         for(int i=0;i<5;++i)document.add();
         document.get(document.active).opacity=83;document.get(document.active).blend=1;
         document.get(document.layers[1].id).visible=false;sizeBox->setValue(5.0);canvas->zoom=1.35;canvas->update();
