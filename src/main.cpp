@@ -89,6 +89,7 @@ protected:
 
 QIcon panelIcon(const QString& name){
     static const QMap<QString,QString> shapes={
+       {"special-layer","<rect x='7' y='7' width='14' height='14' rx='2'/><path d='M17 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2M14 10v8m-4-4h8'/>"},
        {"copy","<rect x='8' y='8' width='12' height='12' rx='2'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/>"},
        {"camera","<path d='M4 7h4l2-3h4l2 3h4v13H4z'/><circle cx='12' cy='13' r='3.3'/>"},
        {"flip-horizontal","<path d='M12 3v18' stroke-dasharray='2 2'/><path d='M4 5v14l5-7z M20 5v14l-5-7z'/>"},
@@ -419,7 +420,7 @@ class MainWindow : public QMainWindow {
         showPanel("Nova tela",w,440);
     }
     void openDocument(int id){
-        auto& item=gallery.get(id);currentArtwork=id;document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
+        auto& item=gallery.get(id);currentArtwork=id;optionValues.remove("canvas.width");optionValues.remove("canvas.height");document=paint::Document{};document.width=item.width;document.height=item.height;document.add();
         showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->reset();canvas->grid=false;canvas->manga=false;
         updateLayers();canvas->setFocus();
     }
@@ -639,13 +640,14 @@ class MainWindow : public QMainWindow {
             auto action=[](QString title,QString glyph,int size=28){
                 auto* b=new QToolButton;b->setObjectName("layerAction");b->setIcon(panelIcon(glyph));b->setIconSize({size-7,size-7});
                 b->setFixedSize(size,size);b->setAccessibleName(title);b->setToolTip(title);b->setCursor(Qt::PointingHandCursor);return b;};
-            auto* add=action("Adicionar camada","plus",29);auto* duplicate=action("Duplicar camada","copy",29);
+            auto* add=action("Adicionar camada","plus",29);auto* duplicate=action("Adicionar camada especial","special-layer",29);
             auto* camera=action("Importar imagem","images",29);auto* flipCanvasH=action("Espelhar canvas horizontalmente","flip-horizontal",29);
             auto* flipCanvasV=action("Espelhar canvas verticalmente","flip-vertical",29);
             for(auto* t:{add,duplicate,camera,flipCanvasH,flipCanvasV})previewActions->addWidget(t,1,Qt::AlignCenter);
             body->addWidget(left,1);
 
             auto* middle=block("layerClear");auto* ml=col(middle,0,4);
+            auto* selection=button("Camada de seleção","square-dashed");selection->setObjectName("selectionLayer");ml->addWidget(selection);connectButton(selection,[this]{selectionPanel();});
             auto* list=new QListWidget;list->setObjectName("layerList");list->setSpacing(1);list->setSelectionMode(QAbstractItemView::SingleSelection);
             list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->setUniformItemSizes(true);list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
             ml->addWidget(list,1);
@@ -714,17 +716,23 @@ class MainWindow : public QMainWindow {
             };
             connect(list,&QListWidget::currentItemChanged,w,[=](QListWidgetItem* item){if(item){document.active=item->data(Qt::UserRole).toInt();sync();}});
             connectButton(add,[=]{document.add();refresh();});
-            connectButton(duplicate,[=]{document.duplicate();refresh();});
-            connectButton(camera,[this]{notice("Importação de imagens exige o motor de desenho.");});
+            connectButton(duplicate,[=]{
+                QMenu m;
+                for(const auto& n:QStringList{"Pasta de camadas","Camada vetorial","Camada 3D","Camada de ajuste","Camada a partir do canvas"}){
+                    m.addAction(n,this,[this,n]{if(n=="Camada de ajuste")filterPanel();else notice(n+" · suporte do motor pendente.");});
+                }
+                m.addAction("Duplicar camada",this,[=]{document.duplicate();refresh();});menuAt(duplicate,m);
+            });
+            connectButton(camera,[this]{materialsPanel();});
             connectButton(flipCanvasH,[this]{notice("Espelhamento horizontal de todas as camadas exige o motor de desenho.");});
             connectButton(flipCanvasV,[this]{notice("Espelhamento vertical de todas as camadas exige o motor de desenho.");});
             connectButton(clear,[this]{notice("Limpar o conteúdo sem excluir a camada exige o motor de desenho.");});
             connectButton(invert,[this]{notice("Inverter as cores da camada exige o motor de desenho.");});
-            connectButton(transform,[this]{selectTool(0);notice("Transformação selecionada; edição de pixels indisponível.");});
+            connectButton(transform,[this]{activateTool(0);});
             connectButton(flipH,[this]{notice("Espelhamento horizontal exige o motor de desenho.");});
             connectButton(flipV,[this]{notice("Espelhamento vertical exige o motor de desenho.");});
             connectButton(merge,[this]{notice("Mesclagem exige o motor de desenho.");});
-            connectButton(effects,[this]{notice("A edição de camadas de ajuste exige o motor de desenho.");});
+            connectButton(effects,[this]{filterPanel();});
             connectButton(del,[=]{if(!document.get(document.active).locked){document.erase();refresh();}});
             connect(bgGroup,&QButtonGroup::idClicked,w,[=](int i){document.background=i;canvas->update();preview->update();});
             connect(slider,&QSlider::valueChanged,op,&QSpinBox::setValue);
@@ -737,6 +745,9 @@ class MainWindow : public QMainWindow {
                 QMenu m;auto& a=document.get(document.active);
                 m.addAction("Renomear",this,[=]{bool ok;auto name=QInputDialog::getText(this,"Renomear camada","Nome",QLineEdit::Normal,QString::fromStdWString(document.get(document.active).name),&ok).trimmed();
                     if(ok&&!name.isEmpty()&&name.size()<=80){document.get(document.active).name=name.toStdWString();sync();}});
+                for(const auto& n:QStringList{"Branco para transparência (cinza)","Branco para transparência (cor)","Selecionar pixels opacos","Rasterizar","Exportar camada em PNG"}){
+                    m.addAction(n,this,[this,n]{notice(n+" · necessita do motor de desenho.");});
+                }
                 m.addAction(a.locked?"Desbloquear camada":"Bloquear camada",this,[=]{auto& l=document.get(document.active);l.locked=!l.locked;sync();});
                 m.addAction("Alternar Solo",this,[=]{document.toggleSolo(document.active);refresh();});
                 auto shift=[=](int delta){auto it=std::find_if(document.layers.begin(),document.layers.end(),[&](auto& l){return l.id==document.active;});auto pos=std::distance(document.layers.begin(),it);
@@ -1066,6 +1077,8 @@ int main(int argc,char** argv){
       #layerWindow QToolButton:hover { background:rgba(255,255,255,23); border-radius:4px; }
       #layerWindow QToolButton:checked { background:#506780; border-radius:4px; }
       #layerWindow QToolButton:disabled { background:transparent; }
+      #layerWindow #selectionLayer { background:#243447; border:0; padding:4px 8px; text-align:left; }
+      #layerWindow #selectionLayer:hover { background:#506780; }
       #layerWindow #layerBackground:checked { border:2px solid #8eb6dd; border-radius:3px; }
       #layerWindow #layerBlend { background:#192230; border:0; border-radius:4px; padding:7px; color:#edf2f7; }
       #layerWindow #layerOpacity { background:transparent; border:0; padding:0; color:#ffffff; }

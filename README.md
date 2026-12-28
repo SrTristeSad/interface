@@ -12,7 +12,7 @@ são simuladas em memória; as preferências da interface persistem via QSetting
 
 - Inicio → galeria → tela nova → editor; galeria com pastas aninhadas, seleção, renomeação e movimentação.
 - Painel de tela nova à direita: 13 modelos, largura/altura editáveis e DPI nos formatos de papel.
-- Editor com as 15 ferramentas da base Lua, 6 ações superiores, dock de 8 ações, espessura e opacidade.
+- Editor com as 15 ferramentas da base Lua, 7 ações superiores, dock de 8 ações, espessura e opacidade.
 - Pincéis: 12 modelos, pesquisa e prévia sintética; coleções não implementadas indicadas como indisponíveis.
 - Cor: seletor Qt embutido, RGB/HSV/alpha conforme o seletor, HEX, cor anterior e paleta.
 - Camadas: seleção, visibilidade, pressionar o olho por 500 ms para Solo, restauração, opacidade,
@@ -20,7 +20,7 @@ são simuladas em memória; as preferências da interface persistem via QSetting
 - Visualização: zoom (roda), rotação (Shift+roda), pan (botão central ou Espaço+arrastar),
   grade, cores/intervalo/origem, guias de quadrinhos e visualização de referência.
 - Preferências: barra à esquerda/direita/popup, quantidade de colunas, dicas, roda invertida.
-- Seleção, estabilizador, formas, régua e texto têm controles demonstrativos, sem processamento.
+- Painéis flutuantes para seleção, transformação, efeitos, estabilizador, formas, réguas, quadros, tela, texto, materiais e demais ferramentas; parâmetros editáveis, sem processamento. Consulte [a auditoria do editor](AUDITORIA-EDITOR.md) para os limites de paridade.
 
 ## Compilar
 

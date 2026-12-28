@@ -52,8 +52,10 @@ jobs:
       - name: Capture preview for review
         shell: pwsh
         run: |
-          $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "screenshots/Editor-Camadas.png")))
-          for ($i = 0; $i -lt $b64.Length; $i += 1000) {
-            $len = [Math]::Min(1000, $b64.Length - $i)
-            Write-Output ("CAPTURE:" + $b64.Substring($i, $len))
+          foreach ($name in @("Editor-Camadas", "Editor-Efeitos", "Editor-Quadros", "Editor-Regua")) {
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "screenshots/$name.png")))
+            for ($i = 0; $i -lt $b64.Length; $i += 1000) {
+              $len = [Math]::Min(1000, $b64.Length - $i)
+              Write-Output ("CAPTURE:$name=" + $b64.Substring($i, $len))
+            }
           }
