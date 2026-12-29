@@ -132,10 +132,14 @@ public:
         auto* grid=new QGridLayout;grid->setSpacing(4);root->addLayout(grid);
         const QString digits="789456123";
         for(int i=0;i<digits.size();++i){const QString digit=digits.mid(i,1);grid->addWidget(key(digit,"numericDigit"+digit,[this,digit]{entry->insert(digit);}),i/3,i%3);}
-        auto* back=key("⌫","numericBackspace",[this]{entry->backspace();});back->setToolTip("Apagar dígito");grid->addWidget(back,0,3);
+        auto* back=key("","numericBackspace",[this]{entry->backspace();});
+        back->setIcon(QIcon(":/assets/icons/svg/delete.svg"));back->setIconSize(QSize(20,20));
+        back->setAccessibleName("Apagar dígito");back->setToolTip("Apagar dígito");grid->addWidget(back,0,3);
         sign=key("±","numericSign",[this]{QString s=entry->text();if(s.startsWith('-'))s.remove(0,1);else s.prepend('-');entry->setText(s);entry->setCursorPosition(s.size());});
         sign->setToolTip("Alternar sinal");grid->addWidget(sign,1,3);
-        next=key("⇥","numericNext",[this]{confirm(true);});next->setToolTip("Próximo campo");grid->addWidget(next,2,3);
+        next=key("","numericNext",[this]{confirm(true);});
+        next->setIcon(QIcon(":/assets/icons/svg/arrow-right.svg"));next->setIconSize(QSize(20,20));
+        next->setAccessibleName("Próximo campo");next->setToolTip("Próximo campo");grid->addWidget(next,2,3);
         grid->addWidget(key("0","numericDigit0",[this]{entry->insert("0");}),3,0);
         decimal=key(".","numericDecimal",[this]{const QString candidate=entry->text();if(entry->hasSelectedText()||(!candidate.contains('.')&&!candidate.contains(',')))entry->insert(".");});grid->addWidget(decimal,3,1);
         auto* done=key("OK","numericConfirm",[this]{confirm(false);});done->setToolTip("Confirmar valor");grid->addWidget(done,3,2,1,2);
