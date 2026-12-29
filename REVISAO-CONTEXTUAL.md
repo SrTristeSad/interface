@@ -22,3 +22,6 @@ A interface continua sendo uma aplicação nativa C++/Qt com superfície de pré
 
 ## Validação
 Os testes do modelo foram compilados e executados localmente com g++. Os testes gráficos, de animação e de comportamento da aplicação nativa e as capturas adicionais são executados pelo workflow Windows x64 (Qt 6). A revisão acrescenta verificações da visibilidade contextual, da edição decimal, dos perfis de caneta e do cancelamento de transformação. A revisão de preenchimento acrescenta testes de regiões conectadas, lacunas e transparência, além de verificações gráficas do balde, histórico, bloqueio alfa e confirmação/cancelamento de materiais. O estado do workflow deve ser consultado no GitHub.
+
+
+**Atualização:** a etapa posterior de camadas raster independentes está em REVISAO-MULTICAMADAS.md. As restrições anteriores à camada única não representam mais o estado atual do editor.

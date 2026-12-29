@@ -13,3 +13,6 @@ O editor nativo preserva a paleta, os controles contextuais e o fluxo de painéi
 Esta etapa implementa uma ponta circular básica, não o motor completo de pincéis, pressão da caneta gráfica, texturas, estabilização, formas, réguas de traço, liquificação, borrar/desfoque ou cópia por pincel. O motor de rasterização ainda trabalha na camada de prévia editável; uma obra nova usa a resolução de máscara limitada a 2048 pixels no maior lado, e as imagens importadas mantêm sua resolução. Não é ainda edição raster multicamada.
 
 Os testes gráficos Windows incluem traço com cruzamento, opacidade, histórico, seleção, bloqueio alfa, apagar, preenchimento por laço, gradiente e cancelamento. A validação efetiva está no workflow do GitHub.
+
+
+**Atualização:** a etapa posterior de camadas raster independentes está em REVISAO-MULTICAMADAS.md. As restrições anteriores à camada única não representam mais o estado atual do editor.
