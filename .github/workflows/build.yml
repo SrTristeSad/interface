@@ -81,7 +81,7 @@ jobs:
       - name: Capture preview for review
         shell: pwsh
         run: |
-          foreach ($name in @("Inicio", "Nova-Tela", "Nova-Animacao", "Galeria-Vazia", "Galeria", "Galeria-Pasta", "Editor-Efeitos", "Editor-Quadros", "Editor-Regua", "Editor-Tela", "Editor-Estabilizador", "Editor-Formas", "Editor-Tamanho-Tela", "Editor-Animacao", "Editor-Video")) {
+          foreach ($name in @("Inicio", "Nova-Tela", "Nova-Animacao", "Galeria-Vazia", "Galeria", "Galeria-Pasta", "Editor", "Editor-Camadas", "Editor-Entrada-Numerica", "Editor-Pincel", "Editor-Cores", "Editor-Efeitos", "Editor-Quadros", "Editor-Regua", "Editor-Tela", "Editor-Estabilizador", "Editor-Formas", "Editor-Tamanho-Tela", "Editor-Animacao", "Editor-Video")) {
             $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "screenshots/$name.png")))
             for ($i = 0; $i -lt $b64.Length; $i += 1000) {
               $len = [Math]::Min(1000, $b64.Length - $i)

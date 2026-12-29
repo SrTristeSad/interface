@@ -125,3 +125,10 @@ as dimensões é bloqueado para preservar os quadros. A reprodução real em dis
 
 ### Auditoria de comportamento
 [Fluxos corrigidos, cobertura e limitações](AUDITORIA-COMPORTAMENTO.md).
+
+### Refinamento visual
+
+- Mantém as dimensões e os pontos de acesso das barras flutuantes, os rótulos, a transparência configurável e os controles numéricos sem contorno.
+- Padroniza os estados visuais de botões, listas, menus, setas, caixas de seleção e rolagem; ícones originais em resolução adequada a telas de alta densidade.
+- Preserva a grade da galeria e adiciona separação visual discreta às prévias. A linha do tempo de vídeo mantém a edição e a duração dos clipes, com régua legível, miniaturas proporcionais e zoom inicial apropriado para sequências curtas.
+- A captura automatizada inclui editor, camadas, pincel, cores e entrada numérica, além das telas de criação e animação.

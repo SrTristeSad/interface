@@ -41,20 +41,29 @@ namespace {
 const QColor ink("#172336"), accent("#ff806c"), paper("#f7f8fa");
 int thicknessPosition(double pixels){return qRound(10000*std::cbrt(std::clamp((pixels-.1)/999.9,0.0,1.0)));}
 double thicknessAt(int position){const double t=std::clamp(position/10000.0,0.0,1.0);return qRound((.1+999.9*t*t*t)*10)/10.0;}
+// Render both logical and high-DPI variants with the same optical inset.
+QIcon svgIcon(const QByteArray& svg) {
+    QSvgRenderer renderer(svg);if(!renderer.isValid())return {};
+    QIcon result;
+    for(int scale:{1,2}){
+        QPixmap pix(64*scale,64*scale);pix.setDevicePixelRatio(scale);pix.fill(Qt::transparent);
+        QPainter p(&pix);p.setRenderHint(QPainter::Antialiasing);
+        renderer.render(&p,QRectF(5,5,54,54));p.end();result.addPixmap(pix);
+    }
+    return result;
+}
 QIcon icon(const QString& name, QColor color=QColor("#e6edf7")) {
     QFile f(":/assets/icons/svg/"+name+".svg");
     if(!f.open(QIODevice::ReadOnly)) return {};
     QByteArray svg=f.readAll(); svg.replace("#ffffff",color.name().toUtf8());
-    QSvgRenderer renderer(svg); QPixmap pix(64,64); pix.fill(Qt::transparent);
-    QPainter p(&pix); renderer.render(&p,QRectF(5,5,54,54));
-    return QIcon(pix);
+    return svgIcon(svg);
 }
 QLabel* label(QString s, QString role={}) {
     auto* l=new QLabel(s); if(!role.isEmpty()) l->setObjectName(role); return l;
 }
 QPushButton* button(QString title,QString glyph={},bool primary=false) {
     auto* b=new QPushButton(title); b->setCursor(Qt::PointingHandCursor);
-    if(!glyph.isEmpty()) b->setIcon(icon(glyph,primary?ink:QColor("#e6edf7")));
+    if(!glyph.isEmpty()){b->setIcon(icon(glyph,primary?ink:QColor("#e6edf7")));b->setIconSize({18,18});}
     if(primary) b->setProperty("primary",true);
     return b;
 }
@@ -166,7 +175,7 @@ protected:
         if(isChecked()||isDown()) {p.setBrush(QColor("#53677d"));p.drawRoundedRect(rect().adjusted(0,0,-1,-1),4,4);}
         else if(underMouse()){p.setBrush(QColor(255,255,255,25));p.drawRoundedRect(rect().adjusted(0,0,-1,-1),4,4);}
         const int glyphSize=std::clamp(height()-15,17,25);
-        const auto glyph=icon().pixmap(glyphSize,glyphSize);
+        const auto glyph=icon().pixmap(QSize(glyphSize,glyphSize),devicePixelRatioF(),isEnabled()?QIcon::Normal:QIcon::Disabled);
         p.drawPixmap(QRect((width()-glyphSize)/2,showCaption?1:(height()-glyphSize)/2,glyphSize,glyphSize),glyph);
         if(showCaption){
         QFont f=font();f.setPixelSize(height()>=35?9:8);p.setFont(f);p.setPen(Qt::white);
@@ -208,8 +217,7 @@ QIcon panelIcon(const QString& name){
     };
     if(!shapes.contains(name))return icon(name);
     QByteArray svg=("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#edf2f7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'>"+shapes[name]+"</svg>").toUtf8();
-    QSvgRenderer renderer(svg);QPixmap pm(64,64);pm.fill(Qt::transparent);QPainter p(&pm);
-    renderer.render(&p,QRectF(4,4,56,56));p.end();return QIcon(pm);
+    return svgIcon(svg);
 }
 QPixmap checkerThumbnail(int size,int mode=1){
     QPixmap pm(size,size);pm.fill(mode==0?Qt::white:QColor(mode==2?"#535353":"#eeeeee"));
@@ -1606,13 +1614,16 @@ class MainWindow : public QMainWindow {
         QPixmap pm(148,148);pm.fill(Qt::transparent);
         QPainter p(&pm);p.setRenderHint(QPainter::Antialiasing);
         if(item.folder){
-            p.setPen(QPen(QColor("#a9b8c8"),1));p.setBrush(QColor("#d8e1ec"));
+            p.fillRect(QRectF(6,7,140,140),QColor(23,35,54,16));
+            p.setPen(QPen(QColor("#aebdce"),1));p.setBrush(QColor("#d8e1ec"));
             p.drawRect(QRectF(4,4,140,140));
         }else{
             const double scale=std::min(140.0/item.width,140.0/item.height);
             const QRectF r((148-item.width*scale)/2,(148-item.height*scale)/2,item.width*scale,item.height*scale);
-            p.setPen(QPen(QColor("#c4ced9"),1));p.setBrush(Qt::white);p.drawRect(r);
-            const auto image=artworkPreviews.value(item.id,importedImages.value(item.id));if(!image.isNull())p.drawImage(r,image);
+            p.fillRect(r.translated(2,3),QColor(23,35,54,20));
+            p.fillRect(r,Qt::white);
+            const auto image=artworkPreviews.value(item.id,importedImages.value(item.id));if(!image.isNull()){p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(r,image);}
+            p.setPen(QPen(QColor("#c4ced9"),1));p.setBrush(Qt::NoBrush);p.drawRect(r);
             if(animations.contains(item.id)){p.setPen(Qt::NoPen);p.setBrush(QColor("#30435b"));p.drawRoundedRect(QRectF(115,114,28,28),5,5);p.setBrush(Qt::white);QPolygonF triangle;triangle<<QPointF(125,120)<<QPointF(125,136)<<QPointF(137,128);p.drawPolygon(triangle);}
         }
         return QIcon(pm);
@@ -1981,7 +1992,7 @@ class MainWindow : public QMainWindow {
     void openDocument(int id){
         if(pages->currentWidget()==editor){stopAnimation();commitHistory();historyArt=0;historyTimer.stop();closePanel();rememberCurrentArtwork();}
         auto& item=gallery.get(id);currentArtwork=id;canvas->animationGhosts.clear();canvas->animationUnderlays.clear();canvas->animationOverlays.clear();canvas->animationPlaybackImage={};videoTick=0;videoLane=animations.contains(id)?animations[id].activeDrawing:0;videoClip=animations.contains(id)?animations[id].active().selected:0;
-        if(animations.contains(id)){auto& t=animations[id].active();storeCel(id,t.frames[t.selected].cel);if(animations[id].video){videoTick=paint::frameStart(t,t.selected);videoStrip->startTick=0;videoStrip->firstLane=0;}}optionValues.remove("canvas.width");optionValues.remove("canvas.height");
+        if(animations.contains(id)){auto& t=animations[id].active();storeCel(id,t.frames[t.selected].cel);if(animations[id].video){videoTick=paint::frameStart(t,t.selected);videoStrip->resetView(animations[id].duration());}}optionValues.remove("canvas.width");optionValues.remove("canvas.height");
         if(documentsByArt.contains(id))document=documentsByArt.value(id);
         else{document=paint::Document{};document.width=item.width;document.height=item.height;document.add();}
         showPage(editor);setBarsHidden(false);selectTool(4);canvas->doc=&document;canvas->rulers=rulerDraftsByArt.value(id);canvas->rulerHandle=-1;canvas->sourceImage=importedImages.value(id);canvas->colorMode=canvasColorModes.value(id,0);canvas->refreshColorPreview();canvas->previewLayerId=previewLayersByArt.value(id,document.active);canvas->materialLayers=materialsByArt.value(id);
@@ -2246,7 +2257,7 @@ class MainWindow : public QMainWindow {
         if(ask&&QMessageBox::question(this,"Modo de vídeo","Converter para 60 FPS e ativar faixas de desenho e áudio? A duração será preservada; a reprodução de ida e volta será substituída pela repetição. É possível desfazer a conversão.")!=QMessageBox::Yes)return false;
         commitHistory();rememberCurrentArtwork();
         if(!paint::toVideo(a->timeline)){notice("O Modo de Vídeo aceita até 10 minutos.");return false;}
-        a->video=true;videoLane=a->activeDrawing=0;videoClip=a->timeline.selected;videoTick=paint::frameStart(a->timeline,a->timeline.selected);videoStrip->startTick=0;videoStrip->firstLane=0;videoStrip->scale=1.8;
+        a->video=true;videoLane=a->activeDrawing=0;videoClip=a->timeline.selected;videoTick=paint::frameStart(a->timeline,a->timeline.selected);videoStrip->resetView(a->duration());
         refreshAnimationStrip();refreshOnionSkin();commitHistory();galleryAutosave.start();return true;
     }
     void addDrawingTrack(){
@@ -5794,6 +5805,8 @@ public:
         closePanel();placeMaterial("original.cloth.color.0");QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Posicionar-Material.png")))return false;
         closePanel();materialTab=previousMaterialTab;materialCategoryId=previousMaterialCategory;materialQuery=previousMaterialQuery;
+        closePanel();selectTool(4);openToolOptions(4);QApplication::processEvents();
+        if(!grab().save(QDir(path).filePath("Editor-Pincel.png")))return false;
         closePanel();selectTool(4);colorPanel();QApplication::processEvents();
         if(!grab().save(QDir(path).filePath("Editor-Cores.png")))return false;
         if(auto* pages=optionWindow->findChild<QButtonGroup*>("colorPages"))pages->button(1)->click();QApplication::processEvents();
@@ -5905,6 +5918,7 @@ public:
         QMouseEvent stopRelease(QEvent::MouseButtonRelease,QPointF(stopPoint),QPointF(canvas->mapToGlobal(stopPoint)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(canvas,&stopRelease);
         if(animationPlaying||!canvas->animationPlaybackImage.isNull())return smokeFailure(__LINE__);
         if(!convertVideo(false)||!currentAnimation()->video||currentAnimation()->timeline.fps!=60||currentAnimation()->duration()!=20||videoStrip->isHidden()||!animationStrip->isHidden())return smokeFailure(__LINE__);
+        if(videoStrip->scale<=1.8||videoStrip->scale>12.0||videoStrip->startTick!=0)return smokeFailure(__LINE__);
         stepHistory(false);if(currentAnimation()->video||currentAnimation()->timeline.fps!=12||animationStrip->isHidden())return smokeFailure(__LINE__);
         stepHistory(true);if(!currentAnimation()->video||currentAnimation()->duration()!=20)return smokeFailure(__LINE__);
         addDrawingTrack();a=currentAnimation();if(a->drawingCount()!=2||a->activeDrawing!=1||a->active().frames[0].duration!=20)return smokeFailure(__LINE__);
@@ -6174,6 +6188,11 @@ public:
             quickTools->parentWidget()!=canvas||quickTools->geometry().right()!=canvas->width()-11||
             quickTools->y()!=10||quickTools->findChildren<QToolButton*>(QString(),Qt::FindDirectChildrenOnly).size()!=7||
             editor->layout()->count()!=2||animationBar->isVisible())return smokeFailure(__LINE__);
+        if(bottomDock->width()!=canvas->width()||bottomDock->height()!=58||bottomDock->findChildren<QToolButton*>().size()!=8||
+           sizeControls->height()!=48||std::abs(sizeControls->geometry().center().x()-canvas->rect().center().x())>1||
+           std::abs(rail->geometry().center().y()-(canvas->height()-58-48)/2)>2||
+           sizeBox->buttonSymbols()!=QAbstractSpinBox::NoButtons||opacityBox->buttonSymbols()!=QAbstractSpinBox::NoButtons||
+           icon("chevron-up").isNull()||icon("chevron-down").isNull()||icon("check").isNull())return smokeFailure(__LINE__);
         toolPosition=1;updateRail();if(rail->geometry().right()!=canvas->width()-7)return smokeFailure(__LINE__);
         toolPosition=2;updateRail();if(rail->isVisible())return smokeFailure(__LINE__);
         toolPosition=previousPosition;updateRail();
@@ -6420,12 +6439,15 @@ int main(int argc,char** argv){
       #quickTools { background:rgba(16,24,39,209); border:0; border-radius:8px; }
       #quickTools QToolButton { background:transparent; border:0; }
       #quickTools QToolButton:hover { background:rgba(255,255,255,26); border-radius:6px; }
+      #quickTools QToolButton:pressed { background:rgba(255,255,255,44); border-radius:6px; }
+      #quickTools QToolButton:disabled, #bottomDock QToolButton:disabled, #sizeControls QToolButton:disabled { background:transparent; border:0; }
       #rail { background:rgba(16,24,39,209); border:0; border-radius:8px; }
       #rail QToolButton { background:transparent; border:0; padding:0; }
       #editor { background:#dce2ea; }
       #animationBar { background:#263344; border-top:1px solid #46576b; }
       #animationBar #animationStrip { background:#192331; border:0; }
       #animationBar #animationStrip::item { background:#303c4c; border:1px solid #46576b; border-radius:4px; padding:1px; color:#dae3ef; }
+      #animationBar #animationStrip::item:hover:!selected { background:#3d5064; border-color:#71869c; }
       #animationBar #animationStrip::item:selected { background:#506780; border:1px solid #b2c5d7; }
       #animationBar QPushButton { min-height:23px; padding:3px 8px; }
 
@@ -6437,10 +6459,13 @@ int main(int argc,char** argv){
       #sizeControls QToolButton:hover { background:rgba(36,50,69,20); border-radius:4px; }
       #sizeControls #compactValue, #sizeControls #compactValue QLineEdit { color:#243245; background:transparent; border:0; padding:0; font-size:14px; }
       #sizeControls #compactValue:focus, #sizeControls #compactValue QLineEdit:focus { background:transparent; border:0; }
+      #sizeControls #compactValue:hover { color:#172336; }
+      #sizeControls QToolButton:pressed { background:rgba(36,50,69,35); border-radius:4px; }
       #sizeControls QSlider { background:transparent; }
       #sizeControls QSlider::groove:horizontal { height:6px; border-radius:3px; background:#8995a4; }
       #sizeControls QSlider::sub-page:horizontal { border-radius:2px; background:#344154; }
       #sizeControls QSlider::handle:horizontal { width:13px; margin:-4px 0; border:1px solid #f5f7fa; border-radius:6px; background:#344154; }
+      #divider { color:rgba(255,255,255,30); background:rgba(255,255,255,30); max-height:1px; }
       #heading { font-size:17px; font-weight:600; background:transparent; }
       #section { font-weight:600; color:#ffb3a3; background:transparent; }
       #muted { color:#a9b8cb; background:transparent; }
@@ -6448,9 +6473,11 @@ int main(int argc,char** argv){
       #galleryModalShade { background:rgba(0,0,0,75); }
       #newCanvasDialog { background:#343e4c; border:1px solid #526071; border-radius:9px; }
       #newCanvasDialog QLabel { background:transparent; }
-      #newCanvasDialog #newCanvasPresets { background:#192331; border:0; }
+      #newCanvasDialog #newCanvasPresets { background:#192331; border:0; border-radius:5px; }
       #newCanvasDialog #newCanvasPresets::item { padding:5px; color:#edf2f7; border:0; }
+      #newCanvasDialog #newCanvasPresets::item:hover:!selected { background:#304358; }
       #newCanvasDialog #newCanvasPresets::item:selected { background:#506780; border:0; }
+      #newCanvasDialog #panel { background:transparent; }
       #newCanvasDialog QToolButton { font-size:22px; }
       #lightMuted { color:#485b72; background:transparent; }
       #emptyTitle { color:#172336; font-size:23px; font-weight:600; background:transparent; }
@@ -6464,18 +6491,34 @@ int main(int argc,char** argv){
       QPushButton:pressed,QToolButton:pressed { background:#405974; }
       QPushButton[primary="true"],QToolButton:checked { background:#ff806c; color:#172336; border:1px solid #ffa797; font-weight:600; }
       QPushButton[primary="true"]:hover { background:#ffa08e; }
+      QPushButton[primary="true"]:pressed { background:#ed715e; border-color:#f79b8c; }
+      QPushButton:focus, QToolButton:focus { border-color:#8ea8c2; }
+      QPushButton:checked { background:#506780; color:#ffffff; border-color:#a2bbd4; }
       QPushButton:disabled,QToolButton:disabled { color:#75859a; background:#202d40; border-color:#344359; }
       QLineEdit,QSpinBox,QDoubleSpinBox,QComboBox { background:#101b2b; color:#edf1f8; border:1px solid #465970; border-radius:5px; padding:5px; selection-background-color:#ff806c; selection-color:#172336; }
       QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus,QComboBox:focus { border-color:#ff806c; }
-      QComboBox QAbstractItemView,QMenu { background:#24354a; color:#edf1f8; border:1px solid #485d77; selection-background-color:#bf594c; }
-      QMenu::item { padding:8px 20px; }
+      QLineEdit:disabled,QSpinBox:disabled,QDoubleSpinBox:disabled,QComboBox:disabled { color:#8595a9; border-color:#38475a; }
+      QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; width:20px; border:0; }
+      QComboBox::down-arrow { image:url(:/assets/icons/svg/chevron-down.svg); width:12px; height:12px; }
+      QSpinBox::up-arrow,QDoubleSpinBox::up-arrow { image:url(:/assets/icons/svg/chevron-up.svg); width:12px; height:12px; }
+      QSpinBox::down-arrow,QDoubleSpinBox::down-arrow { image:url(:/assets/icons/svg/chevron-down.svg); width:12px; height:12px; }
+      QSpinBox::up-button,QDoubleSpinBox::up-button,QSpinBox::down-button,QDoubleSpinBox::down-button { width:18px; border:0; background:transparent; }
+      QSpinBox::up-button:hover,QDoubleSpinBox::up-button:hover,QSpinBox::down-button:hover,QDoubleSpinBox::down-button:hover { background:#3a4e68; }
+      QComboBox QAbstractItemView,QMenu { background:#24354a; color:#edf1f8; border:1px solid #485d77; selection-background-color:#506780; outline:none; }
+      QMenu { padding:4px; }
+      QMenu::item { padding:8px 20px; border-radius:4px; }
+      QMenu::item:selected { background:#506780; color:white; }
+      QMenu::item:disabled { color:#8291a4; }
+      QMenu::separator { height:1px; background:#46576b; margin:4px 6px; }
       QListWidget { background:#111d2e; border:1px solid #43536a; border-radius:5px; padding:3px; outline:none; }
       QListWidget::item { padding:7px; border-radius:4px; }
-      QListWidget::item:selected { background:#45536c; border:1px solid #ff806c; color:#ffffff; }
+      QListWidget::item:hover:!selected { background:#304358; }
+      QListWidget::item:selected { background:#506780; border:1px solid #a2bbd4; color:#ffffff; }
       #brushEditor, #brushEditor #panel, #brushEditor QLabel, #brushEditor QSlider { background:transparent; }
       #brushLibraryDark { background:#192331; border-radius:6px; }
       #brushEditor #brushCatalog { background:transparent; border:0; padding:2px; }
       #brushEditor #brushCatalog::item { background:#293645; border:0; padding:1px; border-radius:4px; }
+      #brushEditor #brushCatalog::item:hover:!selected { background:#3a4e64; }
       #brushEditor #brushCatalog::item:selected { background:#526b83; }
       #brushEditor #brushCatalogCell, #brushEditor #brushScroll, #brushEditor #brushScroll QWidget#panel { background:transparent; border:0; }
       #brushEditor QPushButton#brushTab { background:#243449; color:#edf2f7; border:0; padding:6px 3px; font-size:11px; border-radius:4px; }
@@ -6510,6 +6553,8 @@ int main(int argc,char** argv){
       #optionWindow QPushButton#strokeChoice:checked { background:#526b83; color:white; border-color:#a2bbd4; }
       #optionWindow #visualValue, #optionWindow #visualValue QLineEdit, #optionWindow QSpinBox[strokeValue="true"], #optionWindow QSpinBox[strokeValue="true"] QLineEdit, #optionWindow QDoubleSpinBox[strokeValue="true"], #optionWindow QDoubleSpinBox[strokeValue="true"] QLineEdit { background:transparent; border:none; padding:0; color:#e9eff8; }
       #optionWindow #visualStep { background:transparent; border:0; }
+      #optionWindow #visualStep:hover, #filterControls #visualStep:hover { background:rgba(255,255,255,25); border-radius:4px; }
+      #optionWindow #visualStep:pressed, #filterControls #visualStep:pressed { background:rgba(255,255,255,44); border-radius:4px; }
       #optionWindow #visualSlider::groove:horizontal { height:6px; background:#111a26; border-radius:3px; }
       #optionWindow #visualSlider::sub-page:horizontal { background:#9bb4d0; border-radius:3px; }
       #optionWindow #visualSlider::handle:horizontal { width:14px; margin:-4px 0; border:0; border-radius:7px; background:#f5f7fa; }
@@ -6544,6 +6589,7 @@ int main(int argc,char** argv){
       #layerRowBlend, #layerRowOpacity { font-size:11px; color:#c2ccda; }
       #layerWindow QToolButton { border:0; padding:0; background:transparent; }
       #layerWindow QToolButton:hover { background:rgba(255,255,255,23); border-radius:4px; }
+      #layerWindow QToolButton:pressed { background:rgba(255,255,255,44); border-radius:4px; }
       #layerWindow QToolButton:checked { background:#506780; border-radius:4px; }
       #layerWindow QToolButton:disabled { background:transparent; }
       #layerWindow #selectionLayer { background:#243447; border:0; padding:4px 8px; text-align:left; }
@@ -6560,10 +6606,21 @@ int main(int argc,char** argv){
       QSlider::groove:horizontal { height:5px; background:#42536b; border-radius:2px; }
       QSlider::sub-page:horizontal { background:#ff806c; border-radius:2px; }
       QSlider::handle:horizontal { width:13px; margin:-4px 0; border-radius:6px; background:#f5f7fa; border:1px solid #b3c0d0; }
-      QCheckBox { spacing:7px; padding:4px; }
-      QScrollBar:vertical { background:#1b283a; width:10px; }
+      QCheckBox { spacing:7px; padding:4px; background:transparent; }
+      QCheckBox::indicator { width:13px; height:13px; background:#192331; border:1px solid #718198; border-radius:3px; }
+      QCheckBox::indicator:checked { background:#506780; border-color:#a2bbd4; image:url(:/assets/icons/svg/check.svg); }
+      QCheckBox::indicator:hover { border-color:#b2c5d7; }
+      QCheckBox::indicator:disabled { background:#263344; border-color:#46576b; }
+      QCheckBox:disabled { color:#8595a9; }
+      QScrollBar:vertical { background:transparent; width:10px; }
+      QScrollBar:horizontal { background:transparent; height:10px; }
       QScrollBar::handle:vertical { background:#718198; border-radius:4px; min-height:24px; }
+      QScrollBar::handle:horizontal { background:#718198; border-radius:4px; min-width:24px; }
+      QScrollBar::handle:hover { background:#9baec4; }
+      QScrollBar::add-page,QScrollBar::sub-page { background:transparent; }
       QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0px; }
+      QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0px; }
+      #artworks QScrollBar::handle { background:#a2afbf; }
       QStatusBar { background:#172335; color:#b4c2d5; border-top:1px solid #344359; }
     )QSS");
     MainWindow window;window.show();

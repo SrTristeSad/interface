@@ -20,6 +20,8 @@ public:
     std::function<void(int)> resizeHeight;
     std::function<void()> stopPlayback;
     int startTick=0;double scale=1.8;int firstLane=0;
+    // Fit short sequences without changing their timing or manual zoom controls.
+    void resetView(int duration){startTick=0;firstLane=0;scale=std::clamp(520.0/std::max(1,duration),1.8,12.0);}
     explicit VideoStrip(QWidget* parent=nullptr):QWidget(parent){
         setMinimumHeight(83);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);
         setToolTip("Arraste os clipes ou suas bordas. Ctrl + roda: zoom. Roda: rolar. Arraste a régua verticalmente para ajustar a altura.");
@@ -42,30 +44,58 @@ protected:
     }
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.fillRect(rect(),QColor("#192331"));p.setRenderHint(QPainter::Antialiasing);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.fillRect(QRect(0,0,width(),ruler),QColor("#303c4c"));
-        p.setFont(QFont(font().family(),8));p.setPen(QColor("#bbc8d6"));p.drawText(QRect(5,0,labelWidth-9,ruler),Qt::AlignVCenter|Qt::AlignLeft,"Faixas");
+        p.setFont(QFont(font().family(),9));p.setPen(QColor("#d2dce8"));p.drawText(QRect(8,0,labelWidth-14,ruler),Qt::AlignVCenter|Qt::AlignLeft,"Faixas");
+        // Track backgrounds precede the time grid so vertical marks remain visible.
         p.save();p.setClipRect(QRect(labelWidth,0,std::max(0,width()-labelWidth),height()));
-        int interval=1;for(int n:{1,5,10,15,30,60,120,300,600,1800,3600})if(n*scale>=48){interval=n;break;}else interval=n;
+        for(int l=firstLane;l<lanes.size();++l){
+            int y=ruler+(l-firstLane)*laneHeight;if(y>=height())break;
+            p.fillRect(QRect(labelWidth,y,width()-labelWidth,laneHeight),QColor(l%2?"#263344":"#1d2a3a"));
+            p.setPen(QColor("#3b4a5d"));p.drawLine(labelWidth,y+laneHeight-1,width(),y+laneHeight-1);
+        }
+        int interval=1;for(int n:{1,5,10,15,30,60,120,300,600,1800,3600})if(n*scale>=64){interval=n;break;}else interval=n;
         for(int t=(startTick/interval)*interval;t<=tickAt(width())+interval;t+=interval){
-            double x=xAt(t);p.setPen(QColor("#46576b"));p.drawLine(QPointF(x,ruler-5),QPointF(x,height()));p.setPen(QColor("#c4d0df"));
-            p.drawText(QPointF(x+3,14),QString::number(t/60.0,'f',interval<60?2:0)+"s");
+            double x=xAt(t);p.setPen(QColor("#3d4b5d"));p.drawLine(QPointF(x,ruler),QPointF(x,height()));
+            p.setPen(QColor("#8091a5"));p.drawLine(QPointF(x,ruler-5),QPointF(x,ruler));
+            p.setPen(QColor("#d2dce8"));p.drawText(QPointF(x+4,15),QString::number(t/60.0,'f',interval<60?2:0)+"s");
         }
         for(int l=firstLane;l<lanes.size();++l){
             int y=ruler+(l-firstLane)*laneHeight;if(y>=height())break;
-            p.fillRect(QRect(labelWidth,y,width()-labelWidth,laneHeight),QColor(l%2?"#263344":"#1d2a3a"));p.setPen(QColor("#445365"));p.drawLine(labelWidth,y+laneHeight-1,width(),y+laneHeight-1);
             for(int i=0;i<lanes[l].clips.size();++i){
-                const auto& c=lanes[l].clips[i];auto r=clipRect(l,c);if(r.right()<labelWidth||r.left()>width())continue;
-                p.setBrush(QColor(c.missing?"#87515a":lanes[l].audio?"#426d74":(l==selectedLane&&i==selectedClip)?"#7690a7":"#506780"));
-                p.setPen(QPen(QColor(l==selectedLane&&i==selectedClip?"#e1e8ef":"#657b90"),l==selectedLane&&i==selectedClip?1.5:1));p.drawRoundedRect(r,3,3);
-                if(!lanes[l].audio&&!c.image.isNull()&&r.width()>20){QRectF thumb=r.adjusted(3,2,-3,-2);thumb.setWidth(std::min(thumb.width(),39.0));p.drawImage(thumb,c.image);}
-                p.setPen(Qt::white);p.save();p.setClipRect(r.adjusted(3,0,-3,0),Qt::IntersectClip);p.drawText(r.adjusted(lanes[l].audio?5:43,0,-4,0),Qt::AlignVCenter,c.title);p.restore();
+                const auto& c=lanes[l].clips[i];const auto hitRect=clipRect(l,c);if(hitRect.right()<labelWidth||hitRect.left()>width())continue;
+                // The visual spacing does not alter the hit rectangle or trim position.
+                auto r=hitRect;if(r.width()>4)r.adjust(.5,0,-.5,0);
+                bool selected=l==selectedLane&&i==selectedClip;
+                p.setBrush(QColor(c.missing?"#87515a":lanes[l].audio?selected?"#5a8990":"#426d74":selected?"#7690a7":"#506780"));
+                p.setPen(QPen(QColor(selected?"#e1e8ef":"#657b90"),selected?1.5:1));p.drawRoundedRect(r,3,3);
+                if(r.width()<8)continue;
+                p.save();p.setClipRect(r.adjusted(2,1,-2,-1),Qt::IntersectClip);
+                auto content=r.adjusted(5,2,-5,-2);
+                if(!lanes[l].audio&&!c.image.isNull()&&content.width()>=28){
+                    QSizeF imageSize=c.image.size();imageSize.scale(QSizeF(std::min(content.width(),39.0),content.height()),Qt::KeepAspectRatio);
+                    QRectF thumb(QPointF(content.left(),content.center().y()-imageSize.height()/2),imageSize);
+                    p.fillRect(thumb,QColor("#eef2f6"));p.drawImage(thumb,c.image);content.setLeft(thumb.right()+5);
+                }
+                if(content.width()>12){
+                    p.setPen(Qt::white);p.drawText(content,Qt::AlignVCenter|Qt::AlignLeft,p.fontMetrics().elidedText(c.title,Qt::ElideRight,int(content.width())));
+                }
+                if(selected&&r.width()>=24){
+                    p.setPen(QPen(QColor("#e1e8ef"),1));p.drawLine(QPointF(r.right()-3,r.center().y()-4),QPointF(r.right()-3,r.center().y()+4));
+                    if(lanes[l].audio)p.drawLine(QPointF(r.left()+3,r.center().y()-4),QPointF(r.left()+3,r.center().y()+4));
+                }
+                p.restore();
             }
         }
         if(moved&&from>=0&&index>=0&&dragLane>=0){Clip c;c.start=dragStart;c.length=dragLength;p.setPen(QPen(QColor("#ecf1f5"),2,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(clipRect(dragLane,c),3,3);}
-        const double x=xAt(playhead);p.setPen(QPen(QColor("#ff806c"),2));p.drawLine(QPointF(x,0),QPointF(x,height()));p.restore();
+        const double x=xAt(playhead);p.setPen(QPen(QColor("#ff806c"),2));p.drawLine(QPointF(x,ruler-4),QPointF(x,height()));
+        p.setPen(Qt::NoPen);p.setBrush(QColor("#ff806c"));QPolygonF marker;marker<<QPointF(x-5,ruler-6)<<QPointF(x+5,ruler-6)<<QPointF(x,ruler+1);p.drawPolygon(marker);p.restore();
         for(int l=firstLane;l<lanes.size();++l){int y=ruler+(l-firstLane)*laneHeight;if(y>=height())break;
-            p.fillRect(QRect(0,y,labelWidth,laneHeight),QColor(l==selectedLane?"#41576b":"#263344"));p.setPen(QColor("#dce5ee"));p.drawText(QRect(6,y,labelWidth-12,laneHeight),Qt::AlignVCenter|Qt::AlignLeft,p.fontMetrics().elidedText(lanes[l].name,Qt::ElideRight,labelWidth-12));}
-        p.setPen(QColor("#46576b"));p.drawLine(labelWidth,0,labelWidth,height());
+            bool selected=l==selectedLane;p.fillRect(QRect(0,y,labelWidth,laneHeight),QColor(selected?"#41576b":"#263344"));
+            p.fillRect(QRect(0,y,3,laneHeight-1),QColor(selected?"#a2bbd4":lanes[l].audio?"#426d74":"#506780"));
+            p.setPen(QColor("#dce5ee"));p.drawText(QRect(9,y,labelWidth-15,laneHeight),Qt::AlignVCenter|Qt::AlignLeft,p.fontMetrics().elidedText(lanes[l].name,Qt::ElideRight,labelWidth-15));
+            p.setPen(QColor("#3b4a5d"));p.drawLine(0,y+laneHeight-1,labelWidth,y+laneHeight-1);}
+        p.setPen(QColor("#526379"));p.drawLine(labelWidth,0,labelWidth,height());
     }
     void mousePressEvent(QMouseEvent* e)override{
         if(playing){if(stopPlayback)stopPlayback();e->accept();return;}
