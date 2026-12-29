@@ -78,6 +78,10 @@ struct Document {
         for(auto& l:layers) if(l.id==id) return l;
         throw std::out_of_range("layer");
     }
+    const Layer& get(int id) const {
+        for(const auto& l:layers) if(l.id==id) return l;
+        throw std::out_of_range("layer");
+    }
     int add(int kind=RasterLayer) {
         restore();
         auto selected=std::find_if(layers.begin(),layers.end(),[this](const Layer& layer){return layer.id==active;});
