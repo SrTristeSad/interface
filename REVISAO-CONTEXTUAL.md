@@ -12,7 +12,7 @@ A revisão usa as capturas fornecidas pelo usuário para estudar fluxo, não rep
 - Transformação: na camada da imagem de prévia importada, visível e desbloqueada, movimentação, escala, rotação, perspectiva de quatro cantos e deformação por malha. As alças e a prévia funcionam antes de aplicar; cancelar não modifica a imagem. A malha utiliza quadriláteros projetivos por célula e suavização da amostragem, não uma superfície de deformação curvada. A confirmação integra a imagem de prévia ao histórico do projeto.
 
 ## Limites
-A interface continua sendo uma aplicação nativa C++/Qt com superfície de prévia, não o motor raster multicamada definitivo. Pintura, liquificação, gradientes, cópia por pincel, vetores e filtros ainda dependem do motor correspondente. As preferências visuais não foram substituídas.
+A interface continua sendo uma aplicação nativa C++/Qt com superfície de prévia, não o motor raster multicamada definitivo. Pincel básico, borracha e gradientes passaram a operar na prévia (ver REVISAO-TRACOS.md). Liquificação, cópia por pincel, vetores e filtros ainda dependem do motor correspondente. As preferências visuais não foram substituídas.
 
 ## Preenchimento e transformação de materiais
 - Varinha e balde compartilham detecção de regiões por cor ou opacidade, referência de camada/tela, expansão e uma heurística de fechamento de lacunas de um pixel da referência. O modo de áreas não pintadas reconhece baixa opacidade. A opção sob a linha acrescenta uma margem de preenchimento atrás dos pixels existentes.
