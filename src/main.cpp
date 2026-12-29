@@ -6401,6 +6401,7 @@ public:
         auto* special=optionWindow->findChild<QButtonGroup*>("specialModes");if(!special||special->buttons().size()!=8)return smokeFailure(__LINE__);
         sizeBox->setValue(88.5);
         for(int i=1;i<8;++i){special->button(i)->click();QApplication::processEvents();if(specialMode()!=i||canvas->copyGuide!=(i>=3&&i<=5))return smokeFailure(__LINE__);}
+        special->button(5)->click();QApplication::processEvents();
         auto* source=optionWindow->findChild<QComboBox*>("specialCopySource");
         auto* sourceLayer=optionWindow->findChild<QComboBox*>("specialCopyLayer");
         if(!source||!sourceLayer||sourceLayer->count()!=int(document.layers.size()))return smokeFailure(__LINE__);
