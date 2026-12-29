@@ -6,7 +6,7 @@ O editor nativo mantém a organização visual e as cores do projeto. A imagem p
 
 - Pincel, borracha, balde, laço de pintura, gradientes, recortar/copiar/colar, inversão, espelhamento e transformação editam a imagem da camada selecionada.
 - Miniaturas independentes, ocultação, ordem de composição, opacidade e bloqueios de camada/alfa.
-- Multiplicação, tela, sobrepor, escurecer, clarear, adicionar, diferença, superexposição/subexposição de cor, luz suave, luz intensa e exclusão. Os modos restantes continuam apresentados, mas usam composição Normal até serem implementados.
+- Todos os 28 identificadores de mesclagem agora usam fórmulas próprias ou equivalentes nativas do Qt, conforme [REVISAO-MESCLAGEM.md](REVISAO-MESCLAGEM.md).
 - Recorte usa o alfa da camada imediatamente inferior não recortada; uma sequência recortada compartilha a mesma base. A composição ocorre sobre pixels transparentes antes da visualização, não diretamente sobre o padrão xadrez.
 - Duplicação com compartilhamento implícito dos pixels; exclusão, limpeza e criação de camada a partir do canvas. Mesclar abaixo funciona para duas camadas raster normais, visíveis, não recortadas e desbloqueadas, sem materiais ou recorte dependente acima.
 - Redimensionar e transformar o canvas aplica a operação a todas as imagens raster. Histórico, galeria, referência, exportação e quadros de animação incluem as imagens adicionais.
@@ -14,6 +14,6 @@ O editor nativo mantém a organização visual e as cores do projeto. A imagem p
 
 ## Limites
 
-Ainda não é um motor de tiles ou compositor completo de grupos. Texto e quadros continuam como os objetos globais do editor; materiais permanecem editáveis e a mesclagem recusa materiais. Não são implementados nesta etapa todos os 28 modos, pintura em pastas/ajustes, filtros, pressão de mesa, pincéis texturizados ou aceleração GPU. Operações de mesclagem que alterariam modos dependentes da pilha são recusadas. Os limites de memória são conservadores, não uma medição exata do consumo do processo.
+Ainda não é um motor de tiles ou compositor completo de grupos. Texto e quadros continuam como os objetos globais do editor; materiais permanecem editáveis e a mesclagem recusa materiais. Não são implementados nesta etapa pintura em pastas/ajustes, filtros, pressão de mesa, pincéis texturizados ou aceleração GPU. Operações de mesclagem que alterariam modos dependentes da pilha são recusadas. Os limites de memória são conservadores, não uma medição exata do consumo do processo.
 
 A auditoria gráfica cobre independência de pixels, ordem, ocultação, opacidade, multiplicação, recorte, seleção de opacidade, duplicação, arquivos, renderização de quadros, mesclagem e desfazer, resize e exclusão da camada principal.

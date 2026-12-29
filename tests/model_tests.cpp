@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include "raster_region.hpp"
+#include "layer_blend.hpp"
 #include "video_timeline.hpp"
 #include <iostream>
 #define CHECK(x) do { if(!(x)){std::cerr<<"Failed: " #x "\n";return 1;} }while(0)
@@ -57,5 +58,41 @@ int main(){
     CHECK(paint::raster::component(thin,5,1,2,0,false)==thin);
     CHECK(!paint::raster::any(paint::raster::component(thin,5,1,0,0,false)));
     CHECK(paint::raster::component(thin,4,1,2,0,false).empty());
+    // Independent numerical references for the separable blend definitions.
+    using namespace paint::blend;
+    const RGB backdrop{.25,.375,.625},source{.75,.5,.125};
+    auto near=[](double a,double b){return std::abs(a-b)<1e-8;};
+    auto equalRGB=[&](RGB a,RGB b){return near(a.r,b.r)&&near(a.g,b.g)&&near(a.b,b.b);};
+    const RGB want[]={
+        source,{.1875,.1875,.078125},{.8125,.6875,.671875},{.375,.375,.34375},
+        {.25,.375,.125},{.75,.5,.625},{1,.875,.75},{.5,.125,.5},
+        {1,.75,5.0/7},{1,.875,.75},backdrop,{0,0,0},{0,0,0},source,
+        {.375,.375,.44921875},{.625,.375,.15625},{.5,.375,0},{.75,.375,0},
+        {.5,.375,.25},{1,0,0},{.75,.625,.375},{.625,.5,.59375},{0,0,.5},{1.0/3, .75,1}
+    };
+    static_assert(sizeof(want)/sizeof(want[0])==Hue,"Keep blend IDs stable");
+    for(int mode=0;mode<Hue;++mode)CHECK(equalRGB(color(mode,backdrop,source),want[mode]));
+    CHECK(equalRGB(color(Hue,backdrop,source),{.49475,.34475,.11975}));
+    CHECK(equalRGB(color(Saturation,backdrop,source),{.173333333333,.381666666666,.798333333333}));
+    CHECK(near(lum(color(Color,backdrop,source)),lum(backdrop)));
+    CHECK(equalRGB(color(Luminosity,backdrop,source),{.41875,.54375,.79375}));
+    CHECK(equalRGB(color(DarkerColor,{0,.5,.5},{.5,0,.5}),{0,.5,.5}));
+    CHECK(equalRGB(color(LighterColor,{0,.5,.5},{.5,0,.5}),{0,.5,.5}));
+    // Color replacement over a premultiplied, translucent pair must not alter the alpha equation.
+    const Pixel dest{80,40,20,128},src{10,60,90,128},transparent{};
+    CHECK((compose(Normal,dest,src)==Pixel{50,80,100,192}));
+    CHECK((compose(Add,{128,128,128,128},{128,128,128,128})==Pixel{192,192,192,192}));
+    for(int mode=0;mode<ModeCount;++mode){
+        CHECK(compose(mode,dest,transparent)==dest);
+        CHECK(compose(mode,transparent,src)==src);
+        CHECK(compose(mode,dest,src).a==192);
+        // Include extreme divisions, black/white, achromatic and translucent combinations.
+        for(int a:{1,64,128,255})for(int b:{1,64,128,255})for(int v:{0,1,2,3}){
+            const Pixel d{a*v/3,a*(3-v)/3,a/2,a},s{b*(3-v)/3,b/2,b*v/3,b};
+            const auto out=compose(mode,d,s);
+            CHECK(out.a>=std::max(a,b)&&out.a<=255);
+            CHECK(out.r>=0&&out.r<=out.a&&out.g>=0&&out.g<=out.a&&out.b>=0&&out.b<=out.a);
+        }
+    }
     std::cout<<"Model OK\n";
 }

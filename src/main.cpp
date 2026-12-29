@@ -1,6 +1,7 @@
 #include "model.hpp"
 #include "raster_region.hpp"
 #include "raster_stroke.hpp"
+#include "layer_blend_qt.hpp"
 #include "animation_export.hpp"
 #include "video_audio.hpp"
 #include "video_strip.hpp"
@@ -892,17 +893,6 @@ public:
     }
     void reset(){zoom=1;angle=0;pan={};update();if(changed)changed();}
     void resizeEvent(QResizeEvent* e) override {QWidget::resizeEvent(e);if(resized)resized();}
-    static QPainter::CompositionMode layerComposition(int mode){
-        using P=QPainter;
-        switch(mode){
-        case 1:return P::CompositionMode_Multiply;case 2:return P::CompositionMode_Screen;
-        case 3:return P::CompositionMode_Overlay;case 4:return P::CompositionMode_Darken;case 5:return P::CompositionMode_Lighten;
-        case 6:case 9:return P::CompositionMode_Plus;case 7:return P::CompositionMode_Difference;
-        case 8:return P::CompositionMode_ColorDodge;case 11:return P::CompositionMode_ColorBurn;
-        case 14:return P::CompositionMode_SoftLight;case 15:return P::CompositionMode_HardLight;
-        case 21:return P::CompositionMode_Exclusion;default:return P::CompositionMode_SourceOver;
-        }
-    }
     QImage displayRaster(int id)const{
         auto image=rasterImage(id);
         if(!colorMode||image.isNull())return image;
@@ -944,7 +934,7 @@ public:
                 if(baseAlpha.isNull())continue;
                 QPainter clip(&pixels);clip.setCompositionMode(QPainter::CompositionMode_DestinationIn);clip.drawImage(QPoint(),baseAlpha);
             }else baseAlpha=pixels;
-            QPainter blend(&combined);blend.setCompositionMode(layerComposition(layer.blend));blend.drawImage(QPoint(),pixels);
+            paint::blend::apply(combined,pixels,layer.blend);
         }
         if(cacheable){stackKeys=key;stackCache=combined;}
         return combined;
@@ -952,7 +942,7 @@ public:
     void paintPreviewArtwork(QPainter& p,const QRectF& r,bool includeMaterials=true) const{
         if(mirrorSource){mirrorSource->paintPreviewArtwork(p,r,includeMaterials);return;}
         if(!doc){if(!sourceImage.isNull())p.drawImage(r,sourceImage);return;}
-        bool complex=false;for(const auto& layer:doc->layers)if(layer.clip||layerComposition(layer.blend)!=QPainter::CompositionMode_SourceOver){complex=true;break;}
+        bool complex=false;for(const auto& layer:doc->layers)if(layer.clip||layer.blend!=paint::blend::Normal){complex=true;break;}
         if(complex){
             const auto t=p.worldTransform();
             const double w=std::max(1.0,r.width()*std::hypot(t.m11(),t.m12())),h=std::max(1.0,r.height()*std::hypot(t.m21(),t.m22()));
@@ -3646,7 +3636,7 @@ class MainWindow : public QMainWindow {
             connect(slider,&QSlider::valueChanged,op,&QSpinBox::setValue);
             connect(op,&QSpinBox::valueChanged,w,[=](int v){document.get(document.active).opacity=v;sync();});
             connectButton(minus,[=]{op->setValue(op->value()-1);});connectButton(plus,[=]{op->setValue(op->value()+1);});
-            connect(blend,&QComboBox::currentIndexChanged,w,[=](int v){document.get(document.active).blend=v;if(v>0&&Canvas::layerComposition(v)==QPainter::CompositionMode_SourceOver)notice("Este modo ainda usa composição Normal.");sync();});
+            connect(blend,&QComboBox::currentIndexChanged,w,[=](int v){document.get(document.active).blend=v;sync();});
             connect(clip,&QToolButton::toggled,w,[=](bool v){document.get(document.active).clip=v;canvas->update();});
             connect(alpha,&QToolButton::toggled,w,[=](bool v){document.get(document.active).alpha=v;});
             connectButton(more,[=]{
@@ -6604,6 +6594,29 @@ public:
         // Delete the primary layer, promoting another without dropping its image.
         document.active=bottomId;clearLayerPreview(false);document.erase();canvas->removeRasterImage(bottomId);
         if(canvas->rasterImage(topId).isNull()||canvas->rasterImage(topId).pixelColor(128,128)!=QColor(Qt::blue))return smokeFailure(__LINE__);
+        // Exercise the actual layer compositor for EVERY persisted blend ID.
+        const int blendArt=gallery.add(L"Auditoria de mesclagem",false,8,8);openDocument(blendArt);
+        const int blendBottom=document.active;QImage bg(8,8,QImage::Format_ARGB32_Premultiplied);bg.fill(QColor(80,120,200,211));
+        canvas->setRasterImage(blendBottom,bg);const int blendTop=document.add();QImage fg(8,8,QImage::Format_ARGB32_Premultiplied);fg.fill(QColor(170,120,60,179));canvas->setRasterImage(blendTop,fg);
+        const auto asPixel=[](QRgb p){return paint::blend::Pixel{qRed(p),qGreen(p),qBlue(p),qAlpha(p)};};
+        for(int mode=0;mode<paint::blend::ModeCount;++mode){
+            document.get(blendTop).blend=mode;
+            const auto actual=asPixel(renderArtwork(QSize(8,8),true).pixel(4,4));
+            const auto expected=paint::blend::compose(mode,asPixel(bg.pixel(4,4)),asPixel(fg.pixel(4,4)));
+            QPainter::CompositionMode native;const int tolerance=paint::blend::nativeMode(mode,native)?4:1;
+            if(std::abs(actual.a-expected.a)>1||std::abs(actual.r-expected.r)>tolerance||
+               std::abs(actual.g-expected.g)>tolerance||std::abs(actual.b-expected.b)>tolerance)return smokeFailure(__LINE__);
+        }
+        // Clipping also applies to custom modes. Cache must be invalidated when the mode or pixels change.
+        bg.fill(Qt::transparent);{QPainter p(&bg);p.fillRect(0,0,4,8,Qt::red);}canvas->setRasterImage(blendBottom,bg);
+        fg.fill(Qt::blue);canvas->setRasterImage(blendTop,fg);document.get(blendTop).blend=paint::blend::Invert;document.get(blendTop).clip=true;
+        auto clipped=renderArtwork(QSize(8,8),true);
+        if(clipped.pixelColor(2,4)!=QColor(Qt::cyan)||clipped.pixelColor(6,4).alpha()!=0)return smokeFailure(__LINE__);
+        document.get(blendTop).blend=paint::blend::Subtract;
+        if(renderArtwork(QSize(8,8),true).pixelColor(2,4)!=QColor(Qt::red))return smokeFailure(__LINE__);
+        const auto blendCel=liveCel(false);AnimationCel reopenedBlend;
+        if(!readCelData(celData(blendCel,"Teste de mesclagem"),reopenedBlend)||reopenedBlend.doc.get(blendTop).blend!=paint::blend::Subtract||
+           renderCel(reopenedBlend,QSize(8,8),true).pixelColor(2,4)!=QColor(Qt::red))return smokeFailure(__LINE__);
         // A frame insert is an undoable transaction; navigation alone is not.
         const int anim=gallery.add(L"Auditoria de animação",false,96,64);createAnimation(anim,12);openDocument(anim);addAnimationFrame(false);
         if(currentAnimation()->timeline.frames.size()!=2)return smokeFailure(__LINE__);
