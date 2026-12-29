@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "raster_region.hpp"
 #include "video_timeline.hpp"
 #include <iostream>
 #define CHECK(x) do { if(!(x)){std::cerr<<"Failed: " #x "\n";return 1;} }while(0)
@@ -43,5 +44,18 @@ int main(){
     CHECK(!audio.change(1,0,0,sound));sound.start=60;CHECK(audio.change(1,0,0,sound)&&audio.tracks[0].clips.size()==2);
     sound.start=120;sound.length=240;CHECK(!paint::VideoAudio::valid(sound));sound.loop=true;
     CHECK(audio.add(0,sound)==0&&audio.end()==360);CHECK(audio.erase(0,2)&&audio.end()==120);
+    // A one-pixel interruption in a line leaks normally, but not in gap mode.
+    paint::raster::Mask gap(15*11,255);
+    for(int y=0;y<11;++y)if(y!=5)gap[y*15+7]=0;
+    auto leak=paint::raster::component(gap,15,11,2,5,false);
+    auto sealed=paint::raster::component(gap,15,11,2,5,true);
+    CHECK(leak[5*15+12]==255&&sealed[5*15+12]==0&&sealed[5*15+2]==255);
+    CHECK(sealed[4*15+7]==0&&sealed[5*15+6]==255);
+    auto right=paint::raster::component(gap,15,11,12,5,true);
+    CHECK(right[5*15+2]==0&&right[5*15+12]==255);
+    paint::raster::Mask thin{0,1,128,255,0};
+    CHECK(paint::raster::component(thin,5,1,2,0,false)==thin);
+    CHECK(!paint::raster::any(paint::raster::component(thin,5,1,0,0,false)));
+    CHECK(paint::raster::component(thin,4,1,2,0,false).empty());
     std::cout<<"Model OK\n";
 }

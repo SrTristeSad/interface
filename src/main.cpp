@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "raster_region.hpp"
 #include "animation_export.hpp"
 #include "video_audio.hpp"
 #include "video_strip.hpp"
@@ -504,10 +505,10 @@ public:
     paint::Document* doc=nullptr;
     QVector<QPair<QImage,qreal>> animationGhosts;QVector<QImage> animationUnderlays,animationOverlays;QImage animationPlaybackImage;
     QVector<MaterialPlacement> materialLayers;
-    MaterialPlacement materialDraft;bool materialPlacementActive=false,rasterTransformActive=false;QImage transformRemainder;
+    MaterialPlacement materialDraft;bool materialPlacementActive=false,rasterTransformActive=false;int materialTransformIndex=-1;QImage transformRemainder;
     int materialDrag=-1;QPointF materialDragStart;MaterialPlacement materialInitial;
     std::function<void()> materialChanged,materialDragFinished;
-    void clearMaterialPlacement(){materialPlacementActive=false;rasterTransformActive=false;transformRemainder=QImage();materialDrag=-1;materialDraft=MaterialPlacement{};materialInitial=MaterialPlacement{};materialChanged={};materialDragFinished={};update();}
+    void clearMaterialPlacement(){materialPlacementActive=false;rasterTransformActive=false;materialTransformIndex=-1;transformRemainder=QImage();materialDrag=-1;materialDraft=MaterialPlacement{};materialInitial=MaterialPlacement{};materialChanged={};materialDragFinished={};update();}
     void beginMaterialDrag(QPointF point){
         if(!materialPlacementActive)return;materialInitial=materialDraft;materialDragStart=point;materialDrag=-1;
         const auto handles=materialDraft.handles();for(int i=0;i<handles.size();++i)if(QLineF(point,handles[i]).length()<12/viewScale()){materialDrag=i;break;}
@@ -664,7 +665,14 @@ public:
             p.restore();if(!rulers.symLocked())drawRulerHandles(p,g,type,true,rulers.symmetryColor);
         }p.restore();
     }
-    QImage sourceImage; // Session-only imported image, not a painting engine.
+    QImage sourceImage; // Editable raster preview associated with previewLayerId.
+    bool bucketStrokeActive=false,bucketAreaActive=false;
+    QPolygonF bucketPath;QPointF bucketLast;QElapsedTimer bucketClock;
+    std::function<int()> bucketMode;
+    std::function<bool()> bucketContinuous;
+    std::function<void(QPointF,const QPolygonF&)> bucketPaint;
+    std::function<void()> bucketFinished;
+    void cancelBucketGesture(){bucketStrokeActive=bucketAreaActive=false;bucketPath.clear();update();}
     QImage selectionMask,selectionOverlay,selectionDraft;
     bool selectionLayerActive=false,selectionPainting=false;
     QPointF selectionLast;int selectionBrushOpacity=100;
@@ -862,7 +870,7 @@ public:
             p.fillPath(g.path,displayColor(text.color));p.restore();
         }
         if(includeMaterials&&doc)for(const auto& layer:doc->layers)if(layer.visible){
-            for(const auto& item:materialLayers)if(item.layerId==layer.id){auto visible=item;visible.opacity=layer.opacity;renderMaterialPlacement(p,visible,r);}
+            for(int i=0;i<materialLayers.size();++i)if(materialLayers[i].layerId==layer.id){auto visible=i==materialTransformIndex?materialDraft:materialLayers[i];visible.opacity=layer.opacity;renderMaterialPlacement(p,visible,r);}
         }
     }
     // The shell has one session preview surface, not a raster layer engine.
@@ -951,7 +959,7 @@ public:
             const auto& f=frameCreationPreview;p.save();p.setBrush(Qt::NoBrush);p.setPen(f.thickness?QPen(f.border,f.thickness):QPen(Qt::NoPen));p.drawPolygon(f.vertices);p.restore();
         }
         for(const auto& image:animationOverlays)p.drawImage(r,image);
-        if(materialPlacementActive&&!rasterTransformActive)renderMaterialPlacement(p,materialDraft,r);
+        if(materialPlacementActive&&!rasterTransformActive&&materialTransformIndex<0)renderMaterialPlacement(p,materialDraft,r);
         if(pasteActive&&!pasteImage.isNull())p.drawImage(QRectF(pasteCenter-QPointF(pasteImage.width()/2.0,pasteImage.height()/2.0),QSizeF(pasteImage.size())),pasteImage);
         if(!rasterTransformActive&&!selectionOverlay.isNull()){p.setRenderHint(QPainter::SmoothPixmapTransform,false);p.drawImage(r,selectionOverlay);}
         if(grid){
@@ -999,6 +1007,9 @@ public:
             const qreal cross=6/scale; p.drawLine(center-QPointF(cross,0),center+QPointF(cross,0));p.drawLine(center-QPointF(0,cross),center+QPointF(0,cross));
         }
         p.restore();paintRulerGuides(p,r);paintMaterialHandles(p);QPen border(QColor("#9da7b6"));border.setCosmetic(true);p.setPen(border);p.setBrush(Qt::NoBrush);p.drawRect(r);
+        if(bucketAreaActive&&!bucketPath.isEmpty()){
+            QPen pen(QColor("#537ca6"),1.6,Qt::DashLine);pen.setCosmetic(true);p.setPen(pen);p.setBrush(QColor(83,124,166,35));p.drawPolygon(bucketPath);
+        }
         if(lassoDragging&&!lassoPoints.isEmpty()){
             QPen pen(QColor("#537ca6"),1.6,Qt::DashLine);pen.setCosmetic(true);p.setPen(pen);p.setBrush(Qt::NoBrush);p.drawPolyline(lassoPoints);
         }
@@ -1120,6 +1131,13 @@ public:
         }else if(pasteActive&&e->button()==Qt::LeftButton){pasteDragging=true;pasteStart=canvasPoint(e->position());pasteInitial=pasteCenter;e->accept();}
         else if(lassoSelecting&&e->button()==Qt::LeftButton&&doc){lassoDragging=true;lassoPoints.clear();lassoPoints<<canvasPoint(e->position());update();e->accept();}
         else if(wandSelecting&&e->button()==Qt::LeftButton&&doc){if(wandClicked&&artworkRect().contains(canvasPoint(e->position())))wandClicked(canvasPoint(e->position()));e->accept();}
+        else if(cursorTool==9&&left&&doc&&!gridAdjust&&!trimActive&&!selectionLayerActive&&bucketMode&&bucketPaint&&artworkRect().contains(canvasPoint(e->position()))){
+            const int mode=bucketMode();bucketLast=canvasPoint(e->position());bucketClock.start();
+            bucketStrokeActive=true;bucketAreaActive=mode==1||mode==2;bucketPath.clear();
+            if(bucketAreaActive){bucketPath<<bucketLast;update();}
+            else bucketPaint(bucketLast,{});
+            e->accept();
+        }
         else if(gridAdjust&&grid&&e->button()==Qt::LeftButton&&QLineF(canvasPoint(e->position()),gridOrigin()).length()<=15/viewScale()){
             gridOriginDragging=true;setCursor(Qt::ClosedHandCursor);e->accept();
         }else if(gridAdjust&&e->button()==Qt::LeftButton){e->accept();}
@@ -1182,6 +1200,16 @@ public:
         if(eyedropperDragging){updateEyedropper(e->position());e->accept();return;}
         if(drag){moveViewGesture(e->position());e->accept();}
         else if(selectionPainting){paintSelectionStroke(maskPoint(canvasPoint(e->position())));e->accept();}
+        else if(bucketStrokeActive){
+            const auto point=canvasPoint(e->position());
+            if(bucketAreaActive){
+                if(bucketPath.isEmpty()||QLineF(bucketPath.last(),point).length()>=1/viewScale()){bucketPath<<point;update();}
+            }else if(bucketContinuous&&bucketContinuous()&&bucketPaint&&artworkRect().contains(point)&&
+                     bucketClock.elapsed()>=60&&QLineF(bucketLast,point).length()>=4/viewScale()){
+                bucketLast=point;bucketClock.restart();bucketPaint(point,{});
+            }
+            e->accept();
+        }
         else if(materialDrag>=0){moveMaterialDrag(canvasPoint(e->position()));e->accept();}
         else if(rulerHandle>=0){moveRulerHandle(canvasPoint(e->position()));e->accept();}
         else if(colorRangeActive&&colorPointDrag>=0){const auto point=canvasPoint(e->position());if(artworkRect().contains(point)){colorPoints[colorPointDrag]=point;if(colorPointsChanged)colorPointsChanged();update();}}
@@ -1212,6 +1240,13 @@ public:
     void mouseReleaseEvent(QMouseEvent* e) override {
         eyedropperHold.stop();
         if(drag){moveViewGesture(e->position());drag=false;gesture=ViewGesture::None;if(space)setCursor(Qt::OpenHandCursor);else unsetCursor();e->accept();return;}
+        if(bucketStrokeActive&&e->button()==Qt::LeftButton){
+            if(bucketAreaActive&&bucketPaint){
+                const auto point=canvasPoint(e->position());bucketPath<<point;
+                if(bucketPath.size()>=3)bucketPaint(bucketPath.first(),bucketPath);
+            }
+            cancelBucketGesture();if(bucketFinished)bucketFinished();e->accept();return;
+        }
         if(selectionPainting&&e->button()==Qt::LeftButton){
             selectionPainting=false;
             if(cursorTool==5&&!selectionMask.isNull()){
@@ -2136,7 +2171,7 @@ class MainWindow : public QMainWindow {
             action("Transformar seleção","move",[this]{activateTool(0);});
             if(activeTool==1)action("Ajustes da varinha","settings-2",[this]{wandPanel();});
         }else if(activeTool==9){
-            segments({"Preencher","Preenchimento envolvente","Apagador envolvente"},{"paint-bucket","lasso","eraser"},optionValues.value("bucket.mode",0).toInt(),[this](int i){optionValues["bucket.mode"]=i;});
+            segments({"Preencher","Preencher área delimitada","Apagar área delimitada","Apagar região"},{"paint-bucket","lasso","eraser","delete"},std::clamp(optionValues.value("bucket.mode",0).toInt(),0,3),[this](int i){canvas->cancelBucketGesture();optionValues["bucket.mode"]=i;});
             action("Ajustes do balde","settings-2",[this]{fillPanel(false);});
         }else if(activeTool==8){
             r->addWidget(label(specialNames()[specialMode()],"contextTitle"),1);
@@ -2185,7 +2220,7 @@ class MainWindow : public QMainWindow {
         if(i!=activeTool&&!activePanel.isEmpty())closePanel();
         if(canvas->materialPlacementActive)closePanel();
         if(canvas->selectionDraftActive||canvas->colorRangeActive||canvas->pasteActive)closePanel();
-        canvas->lassoSelecting=i==2;canvas->wandSelecting=i==1;canvas->lassoDragging=false;canvas->lassoPoints.clear();
+        canvas->cancelBucketGesture();canvas->lassoSelecting=i==2;canvas->wandSelecting=i==1;canvas->lassoDragging=false;canvas->lassoPoints.clear();
         const bool wasVector=activeTool==10,wasText=activeTool==11,wasFrames=activeTool==12,wasEyedropper=activeTool==13,wasCanvas=activeTool==14;
         if((wasVector&&i!=10&&activePanel=="Vetor")||(wasText&&i!=11&&activePanel=="Texto")||(wasFrames&&i!=12&&activePanel=="Divisor de quadros")||(wasEyedropper&&i!=13&&activePanel=="Conta-gotas")||(wasCanvas&&i!=14&&activePanel=="Tela"))closePanel();
         const int previousMode=strokeModeForTool(activeTool);
@@ -2511,7 +2546,7 @@ class MainWindow : public QMainWindow {
         canvas->textDrafts=cel.text;canvas->selectedText=-1;canvas->frameDrafts=cel.panels;canvas->frameSelected.clear();canvas->frameDragging=false;
         canvas->materialLayers=cel.materials;canvas->rulers=cel.rulers;canvas->rulerHandle=-1;canvas->setSelection(cel.selection);setSelectionLayer(false);
         optionValues["frames.mode"]=canvas->frameDrafts.isEmpty()?0:1;canvas->frameMode=optionValues["frames.mode"].toInt();
-        canvas->lassoDragging=false;canvas->lassoPoints.clear();canvas->textDragMode=0;canvas->cancelEyedropper();refreshReference();updateLayers();refreshAnimationStrip();refreshOnionSkin();canvas->setFocus();
+        canvas->cancelBucketGesture();canvas->lassoDragging=false;canvas->lassoPoints.clear();canvas->textDragMode=0;canvas->cancelEyedropper();refreshReference();updateLayers();refreshAnimationStrip();refreshOnionSkin();canvas->setFocus();
     }
     void switchAnimationFrame(int index){
         auto* a=currentAnimation();if(!a||animationPlaying||index==a->active().selected||index<0||index>=int(a->active().frames.size()))return;
@@ -2760,6 +2795,10 @@ class MainWindow : public QMainWindow {
         canvas=new Canvas;middleLayout->addWidget(canvas,1);l->addWidget(editorMiddle,1);buildAnimationBar(l);
         canvas->lassoMode=[this]{return optionValues.value("lasso.mode",1).toInt();};
         canvas->wandClicked=[this](QPointF point){selectWandPreview(point);};
+        canvas->bucketMode=[this]{return std::clamp(optionValues.value("bucket.mode",0).toInt(),0,3);};
+        canvas->bucketContinuous=[this]{return optionValues.value("bucket.continuous",false).toBool();};
+        canvas->bucketPaint=[this](QPointF point,const QPolygonF& polygon){if(activeTool==9&&!filterMode)applyBucketPreview(point,polygon);};
+        canvas->bucketFinished=[this]{updateLayers();refreshReference();commitHistory();galleryAutosave.start();};
         canvas->brushQuickEyedropper=true;
         eyedropperLayerTarget=button("","layers");eyedropperLayerTarget->setParent(canvas);eyedropperLayerTarget->setObjectName("eyedropperLayerTarget");eyedropperLayerTarget->hide();
         connectButton(eyedropperLayerTarget,[this]{
@@ -3862,7 +3901,7 @@ class MainWindow : public QMainWindow {
         connectButton(apply,[=]{preview();const auto result=canvas->selectionDraft;closePanel();canvas->setSelection(result);selectionPanel();});
         showPanel("Expandir / contrair",w,400);preview();
     }
-    QImage matchSelectionColors(const QImage& source,const QMap<int,QPointF>& points,int fuzz,int range,bool alphaOnly=false)const{
+    QImage matchSelectionColors(const QImage& source,const QMap<int,QPointF>& points,int fuzz,int range,bool alphaOnly=false,bool unpainted=false)const{
         QImage result=emptySelectionMask(source.size());if(points.isEmpty()||source.isNull())return result;
         struct Sample{QPointF p;QRgb c;};QVector<Sample> samples;
         for(auto p:points){const auto pt=canvas->maskPoint(p);const int x=std::clamp(qFloor(pt.x()),0,source.width()-1),y=std::clamp(qFloor(pt.y()),0,source.height()-1);samples.append({QPointF(x,y),source.pixelColor(x,y).rgba()});}
@@ -3872,7 +3911,7 @@ class MainWindow : public QMainWindow {
                 for(const auto& s:samples){
                     const double dx=x-s.p.x(),dy=y-s.p.y();if(range&&dx*dx+dy*dy>spatial2)continue;
                     const int dr=qRed(c)-qRed(s.c),dg=qGreen(c)-qGreen(s.c),db=qBlue(c)-qBlue(s.c),da=qAlpha(c)-qAlpha(s.c);
-                    const int d2=alphaOnly?4*da*da:dr*dr+dg*dg+db*db+da*da;
+                    const int d2=(alphaOnly||(unpainted&&qAlpha(s.c)<16))?4*da*da:dr*dr+dg*dg+db*db+da*da;
                     if(d2<=limit2)best=std::max(best,qRound(255*std::clamp((limit-std::sqrt(double(d2)))/std::max(1.0,limit*.15),0.0,1.0)));
                     if(best==255)break;
                 }
@@ -3905,25 +3944,90 @@ class MainWindow : public QMainWindow {
         connectButton(apply,[=]{preview();const auto result=canvas->selectionDraft;closePanel();canvas->setSelection(result);selectionPanel();});
         showPanel("Intervalo de cores",w,450);preview();
     }
+    // Use the same reference and connected-region algorithm for the wand and bucket.
+    // The reference resolution is bounded by maskSize to keep UI latency and memory predictable.
+    QImage referenceRegion(const QString& k,QPointF point,bool connected){
+        const int ref=std::clamp(optionValues.value(k+"source",2).toInt(),0,2);
+        int layer=ref==0?document.active:ref==1?optionValues.value(k+"sourceLayer",document.active).toInt():-1;
+        if(layer>=0&&std::none_of(document.layers.begin(),document.layers.end(),[=](const paint::Layer& l){return l.id==layer;}))layer=document.active;
+        const bool alphaOnly=optionValues.value(k+"limit",1).toInt()==0;
+        const bool unpainted=optionValues.value(k+"unpainted",false).toBool();
+        const QImage source=canvas->renderSelectionSource(false,layer<0&&!alphaOnly&&!unpainted,layer);
+        if(source.isNull()||!canvas->artworkRect().contains(point))return {};
+        QMap<int,QPointF> points;points[0]=point;
+        QImage mask=matchSelectionColors(source,points,optionValues.value(k+"tolerance",5).toInt(),0,alphaOnly,unpainted);
+        if(!connected||mask.isNull())return mask;
+        const int w=mask.width(),h=mask.height();
+        paint::raster::Mask bytes(std::size_t(w)*h);
+        for(int y=0;y<h;++y){const auto* row=reinterpret_cast<const QRgb*>(mask.constScanLine(y));for(int x=0;x<w;++x)bytes[std::size_t(y)*w+x]=qAlpha(row[x]);}
+        const auto pt=canvas->maskPoint(point);
+        const auto region=paint::raster::component(bytes,w,h,std::clamp(qFloor(pt.x()),0,w-1),std::clamp(qFloor(pt.y()),0,h-1),optionValues.value(k+"gapRecognition",false).toBool());
+        if(region.empty())return {};
+        for(int y=0;y<h;++y){auto* row=reinterpret_cast<QRgb*>(mask.scanLine(y));for(int x=0;x<w;++x){const int a=region[std::size_t(y)*w+x];row[x]=qRgba(a,a,a,a);}}
+        return mask;
+    }
+    QImage expandRegion(const QImage& mask,const QString& k,double defaultExpansion,bool underside=false){
+        if(mask.isNull())return {};
+        const double expand=(optionValues.value(k+"expand",defaultExpansion).toDouble()+(underside?1.0:0.0))*double(mask.width())/document.width;
+        return expand?selectionDistance(mask,expand,0):mask;
+    }
     void selectWandPreview(QPointF point){
-        const int ref=optionValues.value("wand.source",2).toInt();
-        const int layer=ref==0?document.active:ref==1?optionValues.value("wand.sourceLayer",document.active).toInt():-1;
-        const bool alphaOnly=optionValues.value("wand.limit",1).toInt()==0;
-        const QImage source=canvas->renderSelectionSource(false,layer<0&&!alphaOnly,layer);QMap<int,QPointF> points;points[0]=point;
-        if(source.isNull())return;
-        auto mask=matchSelectionColors(source,points,optionValues.value("wand.tolerance",5).toInt(),0,alphaOnly);
-        if(optionValues.value("wand.continuous",true).toBool()&&!mask.isNull()){
-            const auto pos=canvas->maskPoint(point);const int w=mask.width(),h=mask.height();const int x=std::clamp(qFloor(pos.x()),0,w-1),y=std::clamp(qFloor(pos.y()),0,h-1);
-            QImage region=emptySelectionMask(mask.size());QVector<int> queue;queue.reserve(w*h/4);queue.append(y*w+x);
-            auto* out=reinterpret_cast<QRgb*>(region.scanLine(y));out[x]=mask.pixel(x,y);
-            for(int at=0;at<queue.size();++at){const int i=queue[at],xx=i%w,yy=i/w;for(const QPoint delta:{QPoint(-1,0),QPoint(1,0),QPoint(0,-1),QPoint(0,1)}){
-                const int nx=xx+delta.x(),ny=yy+delta.y();if(nx<0||nx>=w||ny<0||ny>=h||qAlpha(region.pixel(nx,ny))||qAlpha(mask.pixel(nx,ny))==0)continue;
-                reinterpret_cast<QRgb*>(region.scanLine(ny))[nx]=mask.pixel(nx,ny);queue.append(ny*w+nx);
-            }}mask=region;
-        }
-        const double expand=optionValues.value("wand.expand",.5).toDouble()*double(mask.width())/document.width;
-        if(expand)mask=selectionDistance(mask,expand,0);
+        auto mask=referenceRegion("wand.",point,optionValues.value("wand.continuous",true).toBool());
+        if(mask.isNull())return;
+        mask=expandRegion(mask,"wand.",.5,optionValues.value("wand.underside",false).toBool());
         canvas->setSelection(composeSelection(canvas->selectionMask,mask,optionValues.value("wand.mode",1).toInt()));
+    }
+    QImage polygonRegion(const QPolygonF& polygon)const{
+        if(polygon.size()<3)return {};
+        auto mask=emptySelectionMask(canvas->maskSize());QPainter p(&mask);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(Qt::white);
+        QPolygonF pixelPolygon;for(const auto& point:polygon)pixelPolygon<<canvas->maskPoint(point);
+        p.drawPolygon(pixelPolygon);p.end();return mask;
+    }
+    bool applyBucketPreview(QPointF point,const QPolygonF& polygon={}){
+        if(!canvas->doc||document.layers.empty()||canvas->selectionLayerActive)return false;
+        const auto& layer=document.get(document.active);
+        if(layer.kind!=paint::RasterLayer||layer.locked||!layer.visible){notice("Selecione uma camada raster visível e desbloqueada.");return false;}
+        if((!canvas->sourceImage.isNull()&&!selectionRasterAvailable())||std::any_of(canvas->materialLayers.begin(),canvas->materialLayers.end(),[&](const MaterialPlacement& mat){return mat.layerId==document.active;})){
+            notice("Nesta versão, o balde edita a camada raster da prévia, não os materiais.");return false;
+        }
+        const int mode=std::clamp(optionValues.value("bucket.mode",0).toInt(),0,3);
+        const bool erase=mode==2||mode==3,enclosed=mode==1||mode==2;
+        if(erase&&layer.alpha){notice("Desative o bloqueio de alfa para apagar.");return false;}
+        QImage base=enclosed?polygonRegion(polygon):referenceRegion("bucket.",point,true);
+        if(base.isNull())return false;
+        auto mask=expandRegion(base,"bucket.",enclosed?0.0:1.5);
+        const bool under=!erase&&optionValues.value("bucket.underside",false).toBool();
+        auto fringe=under?expandRegion(base,"bucket.",enclosed?0.0:1.5,true):QImage();
+        if(mask.isNull())return false;
+        // Preserve imported pixel dimensions. Blank projects use the same bounded
+        // raster size as the reference; the final layer engine will remove this limit.
+        auto target=canvas->sourceImage.isNull()?emptySelectionMask(canvas->maskSize()):canvas->sourceImage.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        if(target.isNull())return false;
+        const auto before=target;
+        const QColor color=erase?QColor(Qt::white):canvas->displayColor(currentColor);
+        auto makeOverlay=[&](const QImage& coverage){
+            QImage overlay(target.size(),QImage::Format_ARGB32_Premultiplied);
+            QColor tint=color;tint.setAlpha(qRound(255*opacityBox->value()/100.0));overlay.fill(tint);
+            QPainter p(&overlay);p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.setCompositionMode(QPainter::CompositionMode_DestinationIn);p.drawImage(overlay.rect(),coverage);
+            if(!canvas->selectionMask.isNull())p.drawImage(overlay.rect(),canvas->selectionMask);
+            p.end();return overlay;
+        };
+        const auto overlay=makeOverlay(mask);
+        if(overlay.isNull())return false;
+        QPainter painter(&target);
+        painter.setCompositionMode(erase?QPainter::CompositionMode_DestinationOut:layer.alpha?QPainter::CompositionMode_SourceAtop:QPainter::CompositionMode_SourceOver);
+        painter.drawImage(QPoint(),overlay);
+        if(under&&!layer.alpha&&!fringe.isNull()){
+            // Apply expanded edge only behind existing pixels. This respects dark
+            // antialiased lines instead of painting over them.
+            painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+            painter.drawImage(QPoint(),makeOverlay(fringe));
+        }
+        painter.end();
+        if(target==before)return false;
+        if(canvas->sourceImage.isNull())canvas->previewLayerId=document.active;
+        saveSelectionRaster(target);return true;
     }
     void selectionPanel(){
         if(panelToggle("Seleção"))return;auto* w=block("panel");auto* l=col(w,10,8);
@@ -4611,7 +4715,16 @@ class MainWindow : public QMainWindow {
                 canvas->materialDraft=initial;canvas->materialPlacementActive=true;canvas->rasterTransformActive=true;canvas->transformRemainder=rest;
             }
         }
-        const bool editable=canvas->rasterTransformActive;
+        if(!supported&&canvas->selectionMask.isNull()&&!document.get(document.active).locked&&document.get(document.active).visible){
+            // Placed materials already have an editable affine/perspective/mesh object.
+            // Keep it in its original layer and replace only the preview during the gesture.
+            for(int i=0;i<canvas->materialLayers.size();++i)if(canvas->materialLayers[i].layerId==document.active){
+                initial=canvas->materialLayers[i];canvas->materialDraft=initial;
+                canvas->materialTransformIndex=i;canvas->materialPlacementActive=true;break;
+            }
+        }
+        const bool editable=canvas->materialPlacementActive;
+        const bool material=canvas->materialTransformIndex>=0;
         const auto originals=std::make_shared<MaterialPlacement>(initial);
         const auto undo=std::make_shared<QVector<MaterialPlacement>>(),redo=std::make_shared<QVector<MaterialPlacement>>();
         auto* local=row(nullptr,0,5);auto* undoButton=tool("Desfazer transformação","undo-2");auto* redoButton=tool("Refazer transformação","redo-2");
@@ -4645,10 +4758,11 @@ class MainWindow : public QMainWindow {
             connect(smooth,&QCheckBox::toggled,child,[this](bool v){canvas->materialDraft.smooth=v;canvas->update();});
             child->setEnabled(editable);
         };
-        optionValues["transform.mode"]=0;
-        tiles(l,"transform.mode",{"Mover / tamanho","Perspectiva","Malha"},"transform",3,0,rebuild);
-        l->addWidget(host);rebuild(0);
-        auto* hint=label(editable?"Mova os pontos diretamente na tela.":"A transformação está disponível na camada de imagem importada, visível e desbloqueada.","muted");hint->setWordWrap(true);l->addWidget(hint);
+        const int initialMode=editable?std::clamp(initial.mode,0,2):0;
+        optionValues["transform.mode"]=initialMode;
+        tiles(l,"transform.mode",{"Mover / tamanho","Perspectiva","Malha"},"transform",3,initialMode,rebuild);
+        l->addWidget(host);rebuild(initialMode);
+        auto* hint=label(editable?(material?"Material editável: alterações não rasterizam a camada.":"Mova os pontos diretamente na tela."):"Selecione uma camada raster da prévia ou um material visível e desbloqueado, sem seleção parcial para materiais.","muted");hint->setWordWrap(true);l->addWidget(hint);
         auto* actions=row(nullptr,0,5);auto* reset=tool("Restaurar ajustes","undo-2");auto* cancel=button("Cancelar","chevron-left");auto* done=button("Aplicar","check");done->setObjectName("visualDone");
         actions->addWidget(reset);actions->addStretch();actions->addWidget(cancel);actions->addWidget(done);l->addLayout(actions);
         done->setEnabled(editable);reset->setEnabled(editable);syncHistory();
@@ -4661,9 +4775,13 @@ class MainWindow : public QMainWindow {
             rebuild(mode);syncHistory();canvas->update();
         };
         connectButton(undoButton,[=]{restore(true);});connectButton(redoButton,[=]{restore(false);});
-        connectButton(reset,[=]{if(!editable)return;record(canvas->materialDraft);auto& d=canvas->materialDraft;const int mode=d.mode;d=*originals;d.mode=mode;d.resetPoints();rebuild(mode);canvas->update();});
+        connectButton(reset,[=]{if(!editable)return;record(canvas->materialDraft);auto& d=canvas->materialDraft;const int mode=d.mode;d=*originals;if(d.mode!=mode){d.mode=mode;d.resetPoints();}rebuild(mode);canvas->update();});
         connectButton(cancel,[this]{closePanel();});
         connectButton(done,[this]{
+            if(canvas->materialTransformIndex>=0&&canvas->materialTransformIndex<canvas->materialLayers.size()){
+                canvas->materialLayers[canvas->materialTransformIndex]=canvas->materialDraft;
+                closePanel();updateLayers();refreshReference();commitHistory();galleryAutosave.start();return;
+            }
             if(!canvas->rasterTransformActive)return;
             QImage result=canvas->transformRemainder;QPainter p(&result);p.setRenderHint(QPainter::Antialiasing,true);
             p.scale(double(result.width())/document.width,double(result.height())/document.height);p.translate(document.width/2.0,document.height/2.0);
@@ -6143,6 +6261,26 @@ public:
         if(std::abs(canvas->angle-oldAngle)<20)return smokeFailure(__LINE__);
         canvas->reset();const auto oldSize=sizeBox->value();const auto mods=Qt::AltModifier|Qt::ControlModifier;mouse(canvas,QEvent::MouseButtonPress,center,mods);mouse(canvas,QEvent::MouseMove,center+QPoint(30,0),mods);mouse(canvas,QEvent::MouseButtonRelease,center+QPoint(30,0),mods);
         if(sizeBox->value()<=oldSize)return smokeFailure(__LINE__);
+        // Bucket click, gap recognition, alpha-lock and history on an independent raster preview.
+        const int fillArt=gallery.add(L"Auditoria de preenchimento",false,128,128);openDocument(fillArt);QApplication::processEvents();
+        canvas->sourceImage=QImage(128,128,QImage::Format_ARGB32_Premultiplied);canvas->sourceImage.fill(Qt::white);
+        for(int y=0;y<128;++y)if(y!=64)canvas->sourceImage.setPixelColor(64,y,Qt::black);
+        const QImage beforeFill=canvas->sourceImage;commitHistory();
+        selectTool(9);currentColor=Qt::red;opacityBox->setValue(100);
+        optionValues["bucket.mode"]=0;optionValues["bucket.source"]=0;optionValues["bucket.expand"]=0.0;optionValues["bucket.gapRecognition"]=true;optionValues["bucket.tolerance"]=5;
+        const QPoint fillPoint=canvas->rect().center()+QPoint(qRound(-32*canvas->viewScale()),0);
+        mouse(canvas,QEvent::MouseButtonPress,fillPoint);mouse(canvas,QEvent::MouseButtonRelease,fillPoint);
+        if(canvas->sourceImage.pixelColor(32,64)!=QColor(Qt::red)||canvas->sourceImage.pixelColor(96,64)!=QColor(Qt::white)||canvas->sourceImage.pixelColor(64,20)!=QColor(Qt::black))return smokeFailure(__LINE__);
+        stepHistory(false);if(canvas->sourceImage!=beforeFill)return smokeFailure(__LINE__);
+        stepHistory(true);if(canvas->sourceImage.pixelColor(32,64)!=QColor(Qt::red))return smokeFailure(__LINE__);
+        document.get(document.active).alpha=true;optionValues["bucket.mode"]=3;
+        if(applyBucketPreview(QPointF(-32,0)))return smokeFailure(__LINE__);
+        document.get(document.active).alpha=false;
+        if(!applyBucketPreview(QPointF(-32,0))||canvas->sourceImage.pixelColor(32,64).alpha()!=0)return smokeFailure(__LINE__);
+        optionValues["bucket.mode"]=1;currentColor=Qt::green;
+        QPolygonF region;region<<QPointF(-55,-55)<<QPointF(-35,-55)<<QPointF(-35,-35)<<QPointF(-55,-35);
+        if(!applyBucketPreview(QPointF(-45,-45),region)||canvas->sourceImage.pixelColor(18,18)!=QColor(Qt::green)||canvas->sourceImage.pixelColor(32,64).alpha()!=0)return smokeFailure(__LINE__);
+        commitHistory();
         // A frame insert is an undoable transaction; navigation alone is not.
         const int anim=gallery.add(L"Auditoria de animação",false,96,64);createAnimation(anim,12);openDocument(anim);addAnimationFrame(false);
         if(currentAnimation()->timeline.frames.size()!=2)return smokeFailure(__LINE__);
@@ -6571,6 +6709,14 @@ public:
         if(!insertMaterial)return smokeFailure(__LINE__);insertMaterial->click();QApplication::processEvents();
         if(canvas->materialPlacementActive||document.layers.size()!=2||canvas->materialLayers.size()!=1||materialHistory.value(0)!=importedMaterial)return smokeFailure(__LINE__);
         const int materialLayerId=document.active;if(canvas->contentLayerAt(QPointF(0,0))!=materialLayerId)return smokeFailure(__LINE__);
+        const auto originalMaterial=canvas->materialLayers.first();
+        activateTool(0);QApplication::processEvents();if(canvas->materialTransformIndex!=0||!canvas->materialPlacementActive)return smokeFailure(__LINE__);
+        canvas->beginMaterialDrag(originalMaterial.center);canvas->moveMaterialDrag(originalMaterial.center+QPointF(15,0));
+        if(canvas->materialDraft.center==originalMaterial.center||canvas->materialLayers.first().center!=originalMaterial.center)return smokeFailure(__LINE__);
+        closePanel();if(canvas->materialTransformIndex!=-1||canvas->materialLayers.first().center!=originalMaterial.center)return smokeFailure(__LINE__);
+        activateTool(0);QApplication::processEvents();canvas->beginMaterialDrag(originalMaterial.center);canvas->moveMaterialDrag(originalMaterial.center+QPointF(10,0));
+        auto* applyTransform=optionWindow->findChild<QPushButton*>("visualDone");if(!applyTransform)return smokeFailure(__LINE__);
+        applyTransform->click();QApplication::processEvents();if(canvas->materialLayers.first().center==originalMaterial.center||canvas->materialTransformIndex!=-1)return smokeFailure(__LINE__);
         if(canvas->samplePatch(QPointF(0,0),true).pixelColor(4,4)!=QColor(Qt::blue))return smokeFailure(__LINE__);
         openDocument(rulerOtherArt);if(!canvas->materialLayers.isEmpty())return smokeFailure(__LINE__);openDocument(materialTestArt);
         if(canvas->materialLayers.size()!=1||document.layers.size()!=2||canvas->materialLayers.first().itemId!=importedMaterial)return smokeFailure(__LINE__);
